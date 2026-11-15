@@ -21,7 +21,8 @@ HERE = Path(__file__).resolve().parent
 class ADB:
     def __init__(self, executable, serial=None):
         self.executable = executable
-        result = subprocess.run([executable, 'devices'], check=True, capture_output=True, text=True)
+        result = subprocess.run([executable, 'devices'], check=True, capture_output=True, text=True,
+                                stdin=subprocess.DEVNULL)
         rows = [line.split() for line in result.stdout.splitlines()[1:] if line.strip()]
         devices = [(r[0], r[1]) for r in rows if len(r) >= 2]
         if serial:
@@ -52,7 +53,7 @@ class ADB:
         local = str(local)
         # adb.exe called from WSL cannot open Linux paths; hand it the Windows form.
         if self.executable.lower().endswith('.exe') and shutil.which('wslpath'):
-            local = subprocess.run(['wslpath', '-w', local], check=True, capture_output=True,
+            local = subprocess.run(['wslpath', '-w', local], check=True, capture_output=True, stdin=subprocess.DEVNULL,
                                    text=True).stdout.strip()
         self.run('push', local, remote, stdout=subprocess.DEVNULL)
 
