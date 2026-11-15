@@ -8,6 +8,8 @@ MIB = 1 << 20
 # Backup entries through the backup header; bounds what is read and rewritten at the disk tail.
 MAX_BACKUP_REGION = 2 * MIB
 LINUX_DATA = uuid.UUID('0fc63daf-8483-4772-8e79-3d69d8477de4').bytes_le
+EFI_SYSTEM = uuid.UUID('c12a7328-f81f-11d2-ba4b-00a0c93ec93b').bytes_le
+LINUX_ROOT_ARM64 = uuid.UUID('b921b045-1df0-41c3-af44-4c6f280d3fae').bytes_le
 
 
 def require(condition, message):
@@ -121,6 +123,76 @@ class GPT:
                 tuple((e['index'], e['name'], e['start'], e['end'], e['guid'],
                        self.table[(e['index'] - 1) * 128:(e['index'] - 1) * 128 + 16])
                       for e in self.entries))
+
+    def replace(self, name, parts):
+        """Replace partition `name` with `parts`, packed from its start inside its old range.
+
+        parts: [(name, type_guid_le_bytes, size_bytes or None)]; None (last only) takes the
+        remaining MiB-aligned space. The first part reuses the old entry slot, the others take
+        the lowest free slots. Every other entry, the MBR, reserved space and any backup gap
+        stay byte-identical. Returns (primary, backup, [layout per part]).
+        """
+        olds = [e for e in self.entries if e['name'] == name]
+        require(len(olds) == 1, f'expected exactly one {name!r} partition')
+        old = olds[0]
+        align = MIB // self.sector
+        require(old['start'] % align == 0, 'replaced partition must start on a MiB boundary')
+        require(parts, 'no replacement partitions')
+        others = [e for e in self.entries if e is not old]
+        taken = {e['name'].lower() for e in others}
+        names = [p[0] for p in parts]
+        require(len({n.lower() for n in names}) == len(names), 'duplicate new partition names')
+        for n in names:
+            require(n.lower() not in taken, f'partition name {n!r} already exists')
+            require(n.isascii() and n.isprintable() and 0 < len(n) <= 36, f'unsupported partition name {n!r}')
+        used = {e['index'] for e in others}
+        free = [i for i in range(1, self.h['count'] + 1) if i not in used and i != old['index']]
+        require(len(free) >= len(parts) - 1, 'not enough free GPT entries')
+        indices = [old['index'], *free[:len(parts) - 1]]
+
+        table = bytearray(self.table)
+        table[(old['index'] - 1) * 128:old['index'] * 128] = bytes(128)
+        pos, layout = old['start'], []
+        for k, ((pname, ptype, size), index) in enumerate(zip(parts, indices)):
+            require(len(ptype) == 16 and ptype != bytes(16), 'invalid partition type GUID')
+            if size is None:
+                require(k == len(parts) - 1, 'only the last partition may take the remaining space')
+                end = (old['end'] + 1) // align * align - 1
+            else:
+                require(size > 0 and size % MIB == 0, 'partition sizes must be whole MiB')
+                end = pos + size // self.sector - 1
+            require(pos <= end <= old['end'], 'new partitions exceed the replaced range')
+            entry = bytearray(128)
+            entry[:16], entry[16:32] = ptype, uuid.uuid4().bytes_le
+            struct.pack_into('<QQQ', entry, 32, pos, end, 0)
+            label = pname.encode('utf-16-le')
+            entry[56:56 + len(label)] = label
+            table[(index - 1) * 128:index * 128] = entry
+            layout.append(dict(index=index, name=pname, start=pos, end=end,
+                               bytes=(end - pos + 1) * self.sector,
+                               type=str(uuid.UUID(bytes_le=bytes(ptype)))))
+            pos = end + 1
+
+        primary, backup = bytearray(self.primary), bytearray(self.backup)
+        primary[2 * self.sector:2 * self.sector + len(table)] = table
+        backup[:len(table)] = table
+        for region, offset in ((primary, self.sector), (backup, len(backup) - self.sector)):
+            struct.pack_into('<I', region, offset + 88, zlib.crc32(table))
+            struct.pack_into('<I', region, offset + 16, 0)
+            struct.pack_into('<I', region, offset + 16, zlib.crc32(region[offset:offset + 92]))
+        new = GPT(bytes(primary), bytes(backup), self.sector, self.total)
+
+        s = self.sector
+        changed = tuple(((i - 1) * 128, i * 128) for i in indices)
+        only_changed(self.table, new.table, changed)
+        only_changed(self.primary, new.primary,
+                     ((s + 16, s + 20), (s + 88, s + 92), *((2 * s + a, 2 * s + b) for a, b in changed)))
+        tail = len(backup) - s
+        only_changed(self.backup, new.backup, ((tail + 16, tail + 20), (tail + 88, tail + 92), *changed))
+        keep = lambda g: sorted((e['index'], e['name'], e['start'], e['end'], e['guid'], e['flags'])
+                                for e in g.entries if e['index'] not in indices)
+        require(keep(new) == keep(self) and new.backup_lba == self.backup_lba, 'unrelated GPT entry changed')
+        return bytes(primary), bytes(backup), layout
 
     def split(self, requested, userdata_index):
         require(requested > 0 and requested % MIB == 0, 'size must use whole MiB')
