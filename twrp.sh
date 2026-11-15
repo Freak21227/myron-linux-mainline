@@ -6,7 +6,12 @@ cd "$(dirname "$0")"
 
 stop() { echo "STOP: $*" >&2; exit 1; }
 [ "$(id -u)" = 0 ] || stop 'root recovery required'
-[ -n "$(getprop ro.twrp.version)" ] || stop 'TWRP required'
+# TWRP sets ro.twrp.version; other recoveries (e.g. YARP) run as init service "recovery".
+# Must agree with recovery_name() in partition.py.
+in_recovery() {
+    [ -n "$(getprop ro.twrp.version)" ] || [ "$(getprop init.svc.recovery)" = running ]
+}
+in_recovery || stop 'custom recovery (TWRP/YARP) required'
 [ "$(getprop sys.boot_completed)" != 1 ] || stop 'Android is running'
 for command in sha256sum cmp dd blockdev readlink sync umount; do
     command -v "$command" >/dev/null || stop "missing command: $command"

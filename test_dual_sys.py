@@ -17,22 +17,24 @@ from unittest.mock import patch
 import uuid
 import zlib
 
-from gpt import GPT, size_bytes
+from gpt import GPT, only_changed, read_gpt, size_bytes
 from partition import ADB, expected_blocks, prepare
 
 HERE = Path(__file__).resolve().parent
 
 
-def fixture(sector=4096, count=128, total=None, user_start=None):
+def fixture(sector=4096, count=128, total=None, user_start=None, gap=0, flags=0x1000000000000000):
+    """gap > 0 builds the Qualcomm UFS layout: backup entries, `gap` stale blocks, backup header."""
     total = total or 64 * (1 << 30) // sector
     blocks = max(16384, count * 128) // sector
+    backup_entries = total - 1 - blocks - gap
     table = bytearray(blocks * sector)
     for i, name, start, end in ((0, 'metadata', 2 + blocks, (1 << 20) // sector - 1),
-                               (1, 'userdata', user_start or (1 << 20) // sector, total - 1 - blocks - 1)):
+                               (1, 'userdata', user_start or (1 << 20) // sector, backup_entries - 1)):
         offset = i * 128
         table[offset:offset + 16] = uuid.uuid4().bytes_le
         table[offset + 16:offset + 32] = uuid.uuid4().bytes_le
-        struct.pack_into('<QQQ', table, offset + 32, start, end, 0x1000000000000000)
+        struct.pack_into('<QQQ', table, offset + 32, start, end, flags)
         label = name.encode('utf-16-le')
         table[offset + 56:offset + 56 + len(label)] = label
     guid = uuid.uuid4().bytes_le
@@ -40,7 +42,7 @@ def fixture(sector=4096, count=128, total=None, user_start=None):
     def hdr(lba, other, entries):
         result = bytearray(sector)
         struct.pack_into('<8sIIIIQQQQ16sQIII', result, 0, b'EFI PART', 0x10000, 92, 0, 0,
-                         lba, other, 2 + blocks, total - blocks - 2, guid, entries, count, 128,
+                         lba, other, 2 + blocks, backup_entries - 1, guid, entries, count, 128,
                          zlib.crc32(table[:count * 128]))
         struct.pack_into('<I', result, 16, zlib.crc32(result[:92]))
         return result
@@ -48,8 +50,10 @@ def fixture(sector=4096, count=128, total=None, user_start=None):
     mbr = bytearray(sector)
     mbr[450] = 0xee
     mbr[510:512] = b'\x55\xaa'
+    # A stale, non-referenced older entry array, as observed in the gap on Xiaomi UFS devices.
+    stale = bytes(range(256)) * (gap * sector // 256)
     return GPT(bytes(mbr + hdr(1, total - 1, 2) + table),
-               bytes(table + hdr(total - 1, 1, total - 1 - blocks)), sector, total)
+               bytes(table + stale + hdr(total - 1, 1, backup_entries)), sector, total)
 
 
 class LayoutTests(unittest.TestCase):
@@ -86,6 +90,69 @@ class LayoutTests(unittest.TestCase):
                              layout['old_userdata_bytes'])
             with self.assertRaisesRegex(ValueError, 'already exists'):
                 new.split(4 << 30, 2)
+
+    def test_qualcomm_backup_gap_is_preserved(self):
+        for sector in (512, 4096):
+            gap = (16384 // sector)
+            old = fixture(sector, 64, gap=gap)
+            blocks = old.h['blocks']
+            self.assertEqual(old.backup_lba, old.total - 1 - blocks - gap)
+            self.assertEqual(len(old.backup), (1 + blocks + gap) * sector)
+            p, b, layout = old.split(8 << 30, 2)
+            new = GPT(p, b, sector, old.total)
+            self.assertEqual(new.backup_lba, old.backup_lba)
+            # Reserved entry space, stale gap copy and MBR untouched.
+            self.assertEqual(b[64 * 128:-sector], old.backup[64 * 128:-sector])
+            self.assertEqual(p[:sector], old.primary[:sector])
+            self.assertEqual(p[2 * sector + 64 * 128:], old.primary[2 * sector + 64 * 128:])
+            self.assertEqual(b[:64 * 128], p[2 * sector:2 * sector + 64 * 128])
+            self.assertEqual(layout['userdata_end'] + 1, layout['unixnu_start'])
+            self.assertLessEqual(layout['unixnu_end'], old.h['last'])
+
+    def test_read_gpt_reads_backup_from_header_pointer(self):
+        old = fixture(4096, 64, gap=4)
+        disk = {0: old.primary, old.backup_lba: old.backup}
+
+        def read(lba, count):
+            for base, data in disk.items():
+                if base <= lba and lba + count <= base + len(data) // 4096:
+                    return data[(lba - base) * 4096:(lba - base + count) * 4096]
+            raise AssertionError(f'unexpected read {lba}+{count}')
+
+        got = read_gpt(read, 4096, old.total)
+        self.assertEqual((got.primary, got.backup, got.backup_lba), (old.primary, old.backup, old.backup_lba))
+
+    def test_reject_backup_entries_in_usable_range(self):
+        old = fixture(4096, 64, gap=4)
+        bad = bytearray(old.backup)
+        hdr = len(bad) - 4096
+        struct.pack_into('<Q', bad, hdr + 72, old.h['last'])  # entries LBA inside usable range
+        struct.pack_into('<I', bad, hdr + 16, 0)
+        struct.pack_into('<I', bad, hdr + 16, zlib.crc32(bad[hdr:hdr + 92]))
+        with self.assertRaisesRegex(ValueError, 'backup GPT entries'):
+            GPT(old.primary, bytes(bad), 4096, old.total)
+
+    def test_only_changed_and_layout(self):
+        only_changed(b'abcd', b'aXcd', ((1, 2),))
+        with self.assertRaisesRegex(ValueError, 'unexpected'):
+            only_changed(b'abcd', b'abXd', ((1, 2),))
+        base = fixture(4096, 64, gap=4, flags=0)
+        p, b, _ = base.split(8 << 30, 2)
+        after = GPT(p, b, 4096, base.total)
+        # Simulate the bootloader flipping A/B attribute bits on the metadata entry.
+        table = bytearray(after.table)
+        struct.pack_into('<Q', table, 48, 0x003f000000000000)
+        p2, b2 = bytearray(p), bytearray(b)
+        p2[2 * 4096:2 * 4096 + len(table)] = table
+        b2[:len(table)] = table
+        for region, offset in ((p2, 4096), (b2, len(b2) - 4096)):
+            struct.pack_into('<I', region, offset + 88, zlib.crc32(table))
+            struct.pack_into('<I', region, offset + 16, 0)
+            struct.pack_into('<I', region, offset + 16, zlib.crc32(region[offset:offset + 92]))
+        flipped = GPT(bytes(p2), bytes(b2), 4096, base.total)
+        self.assertNotEqual(flipped.primary, after.primary)
+        self.assertEqual(flipped.layout(), after.layout())
+        self.assertNotEqual(base.layout(), after.layout())
 
     def test_reject_bad_gpt_and_size(self):
         old = fixture()
@@ -197,12 +264,12 @@ class PortableHelperTests(unittest.TestCase):
 
 
 class RecoveryTests(unittest.TestCase):
-    def run_recovery(self, failure='', action='apply'):
+    def run_recovery(self, failure='', action='apply', recovery='twrp'):
         with tempfile.TemporaryDirectory() as name:
             root = Path(name)
             bindir = root / 'bin'
             bindir.mkdir()
-            gpt = fixture()
+            gpt = fixture(gap=4)
             p, b, layout = gpt.split(8 << 30, 2)
             for file, data in (('gpt-primary.before', gpt.primary), ('gpt-backup.before', gpt.backup),
                                ('gpt-primary.after', p), ('gpt-backup.after', b),
@@ -210,7 +277,8 @@ class RecoveryTests(unittest.TestCase):
                 (root / file).write_bytes(data)
             values = dict(DISK='/dev/block/testdisk', RAW='/dev/block/testpart', MAPPED='/dev/block/dm-0',
                           HARDWARE_SERIAL='test', KERNEL='test-kernel', DISK_BYTES=123, SECTOR=4096,
-                          BACKUP_LBA=gpt.total - 1 - gpt.h['blocks'], PRIMARY_BLOCKS=6, BACKUP_BLOCKS=5,
+                          BACKUP_LBA=gpt.backup_lba, PRIMARY_BLOCKS=len(gpt.primary) // 4096,
+                          BACKUP_BLOCKS=len(gpt.backup) // 4096,
                           OLD_BYTES=100, OLD_BLOCKS=100, EXPECTED_BLOCKS=50, LIMIT_BLOCKS=50,
                           USER_START_512=2048, CONFIRM='test unixnu 123')
             (root / 'plan.env').write_text(''.join(f'{k}={shlex.quote(str(v))}\n' for k, v in values.items()))
@@ -222,7 +290,12 @@ args = sys.argv[1:]
 failure = os.environ.get('TEST_FAILURE', '')
 with open('calls', 'a') as log: log.write(cmd + ' ' + ' '.join(args) + '\\n')
 if cmd == 'id': print('0')
-elif cmd == 'getprop': print({'ro.twrp.version':'test', 'ro.serialno':'test'}.get(args[0], ''))
+elif cmd == 'getprop':
+    kind = os.environ.get('TEST_RECOVERY', 'twrp')
+    props = {'ro.serialno': 'test'}
+    if kind == 'twrp': props['ro.twrp.version'] = 'test'
+    if kind == 'yarp': props['init.svc.recovery'] = 'running'
+    print(props.get(args[0], ''))
 elif cmd == 'uname': print('test-kernel')
 elif cmd == 'readlink': print('/dev/block/testpart')
 elif cmd == 'blockdev': print(4096 if args[0] == '--getss' else (100 if args[1].endswith('testpart') else 123))
@@ -257,11 +330,24 @@ elif cmd == 'dd':
             (root / 'SHA256SUMS').write_text(''.join(f'{hashlib.sha256((root / f).read_bytes()).hexdigest()}  {f}\n' for f in files))
             if failure == 'stale':
                 (root / 'disk-primary').write_bytes(bytes(len(gpt.primary)))
-            env = dict(os.environ, PATH=str(bindir) + ':' + os.environ['PATH'], TEST_FAILURE=failure)
+            env = dict(os.environ, PATH=str(bindir) + ':' + os.environ['PATH'], TEST_FAILURE=failure,
+                       TEST_RECOVERY=recovery)
             result = subprocess.run(['sh', str(root / 'twrp.sh'), action, 'test unixnu 123'], env=env,
                                     cwd=root, capture_output=True, text=True)
             calls = (root / 'calls').read_text()
+            if failure == '' and action == 'apply' and result.returncode == 0:
+                self.assertEqual((root / 'disk-backup').read_bytes(), b)
+                self.assertEqual((root / 'disk-primary').read_bytes(), p)
             return result, calls
+
+    def test_recovery_detection(self):
+        result, calls = self.run_recovery(recovery='yarp')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        result, calls = self.run_recovery(recovery='none')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('custom recovery', result.stderr)
+        self.assertNotIn('f2fs-shrink', calls)
+        self.assertNotIn('of=/dev/', calls)
 
     def test_no_writes_on_check(self):
         result, calls = self.run_recovery(action='check')

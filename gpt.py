@@ -5,6 +5,8 @@ import zlib
 from decimal import Decimal, InvalidOperation
 
 MIB = 1 << 20
+# Backup entries through the backup header; bounds what is read and rewritten at the disk tail.
+MAX_BACKUP_REGION = 2 * MIB
 LINUX_DATA = uuid.UUID('0fc63daf-8483-4772-8e79-3d69d8477de4').bytes_le
 
 
@@ -23,6 +25,15 @@ def size_bytes(value):
         raise ValueError('invalid GiB size') from exc
 
 
+def only_changed(old, new, allowed):
+    """Fail unless old and new have equal length and differ only inside [start, end) ranges."""
+    require(len(old) == len(new), 'GPT region length changed')
+    mask = bytearray(len(old))
+    for start, end in allowed:
+        mask[start:end] = b'\1' * (end - start)
+    require(all(a == b or m for a, b, m in zip(old, new, mask)), 'unexpected GPT byte change')
+
+
 def header(data, sector, lba, total):
     require(sector in (512, 4096) and len(data) == sector, 'unsupported sector size or short GPT header')
     values = struct.unpack_from('<8sIIIIQQQQ16sQIII', data)
@@ -36,17 +47,31 @@ def header(data, sector, lba, total):
     require(width == 128 and 1 <= count <= 4096, 'unsupported GPT entry geometry')
     # GPT reserves at least 16 KiB even when the header declares fewer entries.
     blocks = (max(16384, count * width) + sector - 1) // sector
-    require(table == (2 if lba == 1 else total - 1 - blocks), 'non-contiguous GPT tables are unsupported')
     require(2 + blocks <= first <= last < total - 1 - blocks, 'GPT usable range overlaps metadata')
+    if lba == 1:
+        require(table == 2, 'primary GPT entries must directly follow the primary header')
+    else:
+        # Qualcomm UFS images place the backup entries right after the last usable LBA and
+        # leave a gap before the backup header. Accept any placement strictly between the
+        # usable range and the header; the gap is read and written back unchanged.
+        require(last < table and table + blocks <= total - 1,
+                'backup GPT entries overlap the usable range or the backup header')
+        require((total - table) * sector <= MAX_BACKUP_REGION,
+                'backup GPT region is implausibly large')
     require(guid != bytes(16), 'missing GPT disk GUID')
     return dict(first=first, last=last, guid=guid, table=table, count=count, blocks=blocks, crc=table_crc)
 
 
 def read_gpt(read, sector, total):
-    """read(lba, count) returns exact raw logical sectors, without shell output."""
+    """read(lba, count) returns exact raw logical sectors, without shell output.
+
+    The backup region spans from the backup entry array (as named by the backup header)
+    through the backup header, including any gap between them.
+    """
     h = header(read(1, 1), sector, 1, total)
+    b = header(read(total - 1, 1), sector, total - 1, total)
     primary = read(0, 2 + h['blocks'])
-    backup = read(total - 1 - h['blocks'], 1 + h['blocks'])
+    backup = read(b['table'], total - b['table'])
     return GPT(primary, backup, sector, total)
 
 
@@ -57,7 +82,10 @@ class GPT:
         h = header(primary[sector:2 * sector], sector, 1, total)
         b = header(backup[-sector:], sector, total - 1, total)
         require(len(primary) == (2 + h['blocks']) * sector and
-                len(backup) == (1 + h['blocks']) * sector, 'short GPT regions')
+                len(backup) == (total - b['table']) * sector, 'short GPT regions')
+        # First LBA of the backup region (backup entry array); everything up to the end of
+        # the disk is rewritten as one unit, with only the entries and header CRCs changed.
+        self.backup_lba = b['table']
         require(all(h[k] == b[k] for k in ('first', 'last', 'guid', 'count', 'blocks', 'crc')),
                 'primary and backup GPT disagree')
         require(primary[510:512] == b'\x55\xaa', 'missing protective MBR')
@@ -81,6 +109,18 @@ class GPT:
         ordered = sorted(self.entries, key=lambda e: e['start'])
         require(all(a['end'] < b['start'] for a, b in zip(ordered, ordered[1:])), 'overlapping partitions')
         require(len({e['guid'] for e in ordered}) == len(ordered), 'duplicate partition GUIDs')
+
+    def layout(self):
+        """Partition geometry and identities, ignoring attribute flags.
+
+        Bootloaders rewrite A/B slot attribute bits (and therefore CRCs) on boot, so a GPT
+        read after a reboot can differ byte-wise from the one written yet describe the same
+        layout.
+        """
+        return (self.h['first'], self.h['last'], self.h['guid'], self.h['count'], self.backup_lba,
+                tuple((e['index'], e['name'], e['start'], e['end'], e['guid'],
+                       self.table[(e['index'] - 1) * 128:(e['index'] - 1) * 128 + 16])
+                      for e in self.entries))
 
     def split(self, requested, userdata_index):
         require(requested > 0 and requested % MIB == 0, 'size must use whole MiB')
@@ -112,7 +152,19 @@ class GPT:
             struct.pack_into('<I', region, offset + 88, zlib.crc32(table))
             struct.pack_into('<I', region, offset + 16, 0)
             struct.pack_into('<I', region, offset + 16, zlib.crc32(region[offset:offset + 92]))
-        GPT(bytes(primary), bytes(backup), self.sector, self.total)
+        new = GPT(bytes(primary), bytes(backup), self.sector, self.total)
+        # Defence in depth: only the userdata end LBA, the new entry, and the two headers'
+        # CRC fields may differ. MBR, other entries, reserved space and any gap stay identical.
+        s, n = self.sector, len(table)
+        u, x = (userdata_index - 1) * 128, (empty - 1) * 128
+        changed_entries = ((u + 40, u + 48), (x, x + 128))
+        only_changed(self.table, new.table, changed_entries)
+        only_changed(self.primary, new.primary,
+                     ((s + 16, s + 20), (s + 88, s + 92), *((2 * s + a, 2 * s + b) for a, b in changed_entries)))
+        tail = len(backup) - s
+        only_changed(self.backup, new.backup,
+                     ((tail + 16, tail + 20), (tail + 88, tail + 92), *changed_entries))
+        require(new.backup_lba == self.backup_lba and n == self.h['count'] * 128, 'GPT region moved')
         return bytes(primary), bytes(backup), dict(
             userdata_index=userdata_index, unixnu_index=empty, userdata_start=user['start'],
             userdata_end=start - 1, unixnu_start=start, unixnu_end=end,

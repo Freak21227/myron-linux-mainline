@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Plan or apply a userdata/F2FS split through a rooted TWRP ADB connection."""
+"""Plan or apply a userdata/F2FS split through a rooted custom-recovery (TWRP/YARP) ADB connection."""
 import argparse
 import hashlib
 import json
@@ -47,7 +47,12 @@ class ADB:
         return result.stdout
 
     def push(self, local, remote):
-        self.run('push', str(local), remote, stdout=subprocess.DEVNULL)
+        local = str(local)
+        # adb.exe called from WSL cannot open Linux paths; hand it the Windows form.
+        if self.executable.lower().endswith('.exe') and shutil.which('wslpath'):
+            local = subprocess.run(['wslpath', '-w', local], check=True, capture_output=True,
+                                   text=True).stdout.strip()
+        self.run('push', local, remote, stdout=subprocess.DEVNULL)
 
 
 def block_path(value):
@@ -55,10 +60,24 @@ def block_path(value):
     return value
 
 
+def recovery_name(adb):
+    """TWRP sets ro.twrp.version; other recoveries (e.g. YARP) run as init service 'recovery'.
+
+    Must agree with in_recovery() in twrp.sh.
+    """
+    twrp = adb.shell('getprop ro.twrp.version')
+    if twrp:
+        return 'TWRP ' + twrp
+    if adb.shell('getprop init.svc.recovery') == 'running':
+        return 'recovery service (' + (adb.shell('getprop ro.build.display.id') or 'unknown build') + ')'
+    return ''
+
+
 def identity(adb):
     require(adb.shell('id -u') == '0', 'ADB must already run as root in recovery')
-    twrp = adb.shell('getprop ro.twrp.version')
-    require(twrp and adb.shell('getprop sys.boot_completed') != '1', 'boot a compatible TWRP recovery first')
+    twrp = recovery_name(adb)
+    require(twrp and adb.shell('getprop sys.boot_completed') != '1',
+            'boot a compatible custom recovery (TWRP/YARP) first')
     serial = adb.shell('getprop ro.serialno') or adb.shell('getprop ro.boot.serialno')
     require(serial, 'recovery did not report a hardware serial')
     raw = block_path(adb.shell('readlink -f /dev/block/by-name/userdata'))
@@ -93,7 +112,7 @@ def expected_blocks(before, limit):
 
 def show(info, gpt):
     print(f"Device: {info['model']} ({info['device']}), ADB {info['adb_serial']}")
-    print(f"TWRP: {info['twrp']}; kernel: {info['kernel']}; architecture: {info['machine']}")
+    print(f"Recovery: {info['twrp']}; kernel: {info['kernel']}; architecture: {info['machine']}")
     print(f"Disk: {info['disk']}; logical sector: {info['sector']} bytes")
     print('Index  Name                        First LBA       Last LBA        GiB')
     for e in gpt.entries:
@@ -132,8 +151,9 @@ def prepare(adb, args, info, gpt):
     variables = dict(DISK=info['disk'], RAW=info['raw'], MAPPED=fs['mapped'],
                      HARDWARE_SERIAL=info['hardware_serial'], KERNEL=info['kernel'],
                      DISK_BYTES=info['total_bytes'], SECTOR=info['sector'],
-                     BACKUP_LBA=gpt.total - 1 - gpt.h['blocks'],
-                     PRIMARY_BLOCKS=2 + gpt.h['blocks'], BACKUP_BLOCKS=1 + gpt.h['blocks'],
+                     BACKUP_LBA=gpt.backup_lba,
+                     PRIMARY_BLOCKS=len(gpt.primary) // gpt.sector,
+                     BACKUP_BLOCKS=len(gpt.backup) // gpt.sector,
                      OLD_BYTES=layout['old_userdata_bytes'], OLD_BLOCKS=before,
                      EXPECTED_BLOCKS=after, LIMIT_BLOCKS=limit,
                      USER_START_512=start // 512,
@@ -189,8 +209,12 @@ def verify(adb, args, info, gpt):
     require(all(info[k] == saved[k] for k in ('hardware_serial', 'disk', 'raw', 'sector', 'total_bytes')),
             'device does not match the saved plan')
     root = Path(args.plan).resolve().parent
-    require(gpt.primary == (root / 'gpt-primary.after').read_bytes() and
-            gpt.backup == (root / 'gpt-backup.after').read_bytes(), 'GPT differs from the completed plan')
+    planned = GPT((root / 'gpt-primary.after').read_bytes(), (root / 'gpt-backup.after').read_bytes(),
+                  gpt.sector, gpt.total)
+    if gpt.primary != planned.primary or gpt.backup != planned.backup:
+        # Bootloaders rewrite A/B slot attribute bits on boot; accept only that difference.
+        require(gpt.layout() == planned.layout(), 'GPT layout differs from the completed plan')
+        print('NOTE: GPT bytes differ from the plan only in partition attribute flags (A/B slot state).')
     layout = plan['layout']
     unixnu = block_path(adb.shell('readlink -f /dev/block/by-name/unixnu'))
     for path, start, size in ((info['raw'], layout['userdata_start'], layout['new_userdata_bytes']),
