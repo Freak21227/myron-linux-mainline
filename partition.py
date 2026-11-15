@@ -35,7 +35,9 @@ class ADB:
         self.serial = serial
 
     def run(self, *args, **kwargs):
-        return subprocess.run([self.executable, '-s', self.serial, *args], check=True, **kwargs)
+        # adb shell forwards stdin to the device; never let it consume the confirmation input.
+        return subprocess.run([self.executable, '-s', self.serial, *args], check=True,
+                              stdin=subprocess.DEVNULL, **kwargs)
 
     def shell(self, command):
         return self.run('shell', command, capture_output=True, text=True).stdout.strip()
@@ -191,7 +193,8 @@ def prepare(adb, args, info, gpt):
     with (output / 'apply.log').open('w') as log:
         process = subprocess.Popen([adb.executable, '-s', adb.serial, 'shell',
                                     f'sh {remote}/twrp.sh apply {shlex.quote(confirmation)}'],
-                                   stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+                                   stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                   stderr=subprocess.STDOUT, text=True)
         for line in process.stdout:
             print(line, end='', flush=True)
             log.write(line)
