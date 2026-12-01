@@ -1,0 +1,5 @@
+# Xiaomi POCO F8 Ultra (myron): the ADSP audio PD (adsprpcd audiopd) loads
+# Fluence and the other voice modules copied from the stock dsp_b partition.
+machines:
+  Xiaomi POCO F8 Ultra:
+    DSP_LIBRARY_PATH: kaanapali/Xiaomi/myron-audio/dsp/adsp

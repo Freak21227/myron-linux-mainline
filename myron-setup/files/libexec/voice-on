@@ -1,0 +1,31 @@
+#!/bin/sh
+# Start the q6apm voice session with the bottom microphone (DMIC0 -> VA DEC0,
+# decimator 0 of the voice profile). The amplifiers are set by the UCM
+# "Voice Call" verb (Earpiece/Speaker devices, chosen by WirePlumber); if none
+# is on a second later, the earpiece is used.
+#
+# WirePlumber switches the card profile when the call starts, and the UCM Mic
+# device can be (re)enabled just as the call becomes active: the kernel then
+# refuses the session ("voice backend TX requires DEC mask 0x1"). Set the
+# microphone path again and retry for a few seconds.
+a() { amixer -q -c0 cset name="$1" "$2"; }
+on() { amixer -c0 cget name="$1" | grep -q ": values=on"; }
+ok=
+i=0
+for i in 1 2 3 4 5 6; do
+	a "VA DMIC MUX0" DMIC0; a "VA DEC0 MUX" VA_DMIC; a "VA_AIF1_CAP Mixer DEC0" on
+	a "Voice Call Volume" 14
+	if a "Voice Session Switch" on 2>/dev/null; then ok=1; break; fi
+	# A refused start leaves the session to be reset first
+	a "Voice Session Switch" off 2>/dev/null
+	sleep 0.5
+done
+[ -n "$ok" ] || { echo "voice session did not start"; exit 1; }
+[ "$i" -gt 1 ] && echo "voice session started on attempt $i"
+sleep 1
+if ! on "Top Amp Switch" && ! on "Bottom Amp Switch"; then
+	echo "no amplifier on: using the earpiece"
+	a "Bottom Amp Switch" off; a "Back Amp Switch" off
+	a "Top Amp Input" Left; a "Top Profile" handset; a "Top Amp Switch" on
+fi
+exit 0

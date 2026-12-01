@@ -1,0 +1,18 @@
+#!/bin/sh
+# hexagonrpcd exits and is restarted a few times at boot while the ADSP sensor
+# PD updates its registry; every re-attach leaves earlier SSC clients without
+# data. Wait until the same hexagonrpcd has stayed up for 6 s (max 60 s).
+last=""; stable=0
+for i in $(seq 120); do
+	pid=$(systemctl show -p MainPID --value myron-sensors.service)
+	if [ "$pid" != 0 ] && [ "$pid" = "$last" ]; then
+		stable=$((stable + 1))
+		[ $stable -ge 12 ] && exit 0
+	else
+		stable=0
+	fi
+	last=$pid
+	sleep 0.5
+done
+echo "hexagonrpcd did not settle in 60 s" >&2
+exit 0

@@ -1,0 +1,20 @@
+[Unit]
+Description=ADSP sensor PD file server (hexagonrpcd, myron)
+StartLimitIntervalSec=0
+After=systemd-remount-fs.service
+ConditionPathExists=/usr/share/qcom/kaanapali/Xiaomi/myron/sensors
+
+[Service]
+Type=exec
+# Writable working copy: the ADSP rewrites its registry after parsing the
+# JSON configs. Seeded once from the read-only copy; persist is never used.
+ExecStartPre=/bin/sh -c "[ -d /var/lib/myron-sensors/sensors ] || cp -a /usr/share/qcom/kaanapali/Xiaomi/myron/. /var/lib/myron-sensors/; mkdir -p /var/lib/myron-sensors/sensors/persist; [ -e /var/lib/myron-sensors/sensors/persist/registry ] || ln -s ../registry /var/lib/myron-sensors/sensors/persist/registry"
+ExecStart=/usr/local/libexec/myron/hexagonrpcd-myron -f /dev/fastrpc-adsp-secure -d adsp -s -R /var/lib/myron-sensors
+TimeoutStartSec=90
+StateDirectory=myron-sensors
+# hexagonrpcd exits after the sensor PD has rewritten its registry
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target

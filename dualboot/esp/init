@@ -1,0 +1,315 @@
+#!/bin/busybox sh
+# Minimal bring-up initramfs for the POCO F8 Ultra (myron).
+#  - collects kernel diagnostics onto the ESP partition (esp):/logs/
+#  - exposes a shell over USB: ACM serial (ttyGS0) + NCM ethernet/telnet
+
+/bin/busybox --install -s /bin
+export PATH=/bin
+
+mount -t proc     proc     /proc
+mount -t sysfs    sysfs    /sys
+mount -t devtmpfs devtmpfs /dev
+mkdir -p /dev/pts && mount -t devpts devpts /dev/pts
+mount -t configfs configfs /sys/kernel/config
+mount -t debugfs  debugfs  /sys/kernel/debug
+mount -t tmpfs    tmpfs    /tmp
+mkdir -p /run && mount -t tmpfs -o mode=755,nosuid,nodev tmpfs /run
+
+# Boot splash: the display (msm DRM) is up before /init runs. plymouthd keeps
+# running into Debian (update-root-fs + /run moved below); gdm stops it.
+if grep -qw splash /proc/cmdline && [ -x /usr/sbin/plymouthd ]; then
+	mkdir -p /run/plymouth
+	# no udevd here: without ignore-udev plymouthd waits DeviceTimeout for
+	# a udev event and then falls back to a plain screen
+	/usr/sbin/plymouthd --mode=boot --pid-file=/run/plymouth/pid --attach-to-session \
+		--kernel-command-line="$(cat /proc/cmdline) plymouth.ignore-udev" &&
+		/usr/bin/plymouth show-splash
+fi
+
+# "quiet": keep the screen clean, log to the kernel ring buffer instead
+if grep -qw quiet /proc/cmdline; then
+	exec >/dev/kmsg 2>&1 </dev/console
+else
+	exec >/dev/console 2>&1 </dev/console
+fi
+
+say() { echo "[myron-init] $*"; }
+say "initramfs started, cmdline: $(cat /proc/cmdline)"
+
+# ---------------------------------------------------------------- logs
+find_bootpart() {
+	for u in /sys/class/block/*/uevent; do
+		if grep -q '^PARTNAME=esp$' "$u"; then
+			sed -n 's/^DEVNAME=//p' "$u"
+			return 0
+		fi
+	done
+	return 1
+}
+
+# mount the ESP on /mnt/boot (waits up to $1 seconds for the partition)
+mount_boot() {
+	n=${1:-0}
+	while ! dev=$(find_bootpart); do
+		[ "$n" -gt 0 ] || { say "ESP (esp) not found"; return 1; }
+		n=$((n - 1))
+		sleep 1
+	done
+	mkdir -p /mnt/boot
+	mount -t vfat "/dev/$dev" /mnt/boot || { say "mount /dev/$dev failed"; return 1; }
+}
+
+umount_boot() {
+	sync
+	umount /mnt/boot
+	sync
+}
+
+# ---------------------------------------------------------------- clock
+# fake-hwclock: the PMIC RTC cannot be set from Linux, so keep the last known
+# wall-clock time in ESP:/time.txt (epoch seconds on the first line).
+TIMEFILE=/mnt/boot/time.txt
+
+save_time_mounted() {
+	now=$(date -u +%s)
+	# never store a clock that has fallen back to the 1970s
+	[ "$now" -gt 1700000000 ] || return 0
+	printf '%s\n%s\n' "$now" "$(date -u)" > $TIMEFILE.tmp &&
+		mv $TIMEFILE.tmp $TIMEFILE
+}
+
+save_time() {
+	mount_boot 0 || return 1
+	save_time_mounted
+	umount_boot
+}
+
+restore_time() {
+	mount_boot 15 || return 1
+	saved=$(head -n1 $TIMEFILE 2>/dev/null)
+	umount_boot
+	case "$saved" in
+	''|*[!0-9]*) say "no saved clock"; return 0 ;;
+	esac
+	now=$(date -u +%s)
+	if [ "$saved" -gt "$now" ]; then
+		date -u -s "@$saved" >/dev/null
+		say "clock restored: $(date -u)"
+	else
+		say "system clock is ahead of the saved one, left alone: $(date -u)"
+	fi
+}
+
+# busybox reboot/halt/poweroff signal PID 1: save the clock, then go down
+shutdown_to() {
+	say "going down ($1), saving the clock"
+	save_time
+	sync
+	case $1 in
+	reboot)   reboot -f ;;
+	poweroff) poweroff -f ;;
+	*)        halt -f ;;
+	esac
+}
+trap 'shutdown_to reboot' TERM
+trap 'shutdown_to halt' USR1
+trap 'shutdown_to poweroff' USR2
+
+# ---------------------------------------------------------------- logs
+dump_logs() {
+	tag=$1
+	mount_boot 0 || { say "could not write logs ($tag)"; return 1; }
+	save_time_mounted
+	d=/mnt/boot/logs
+	mkdir -p $d
+	{
+		echo "== tag: $tag  uptime: $(cat /proc/uptime)"
+		echo "== cmdline"; cat /proc/cmdline
+		echo "== partitions"; cat /proc/partitions
+		echo "== devices_deferred"; cat /sys/kernel/debug/devices_deferred 2>&1
+		echo "== udc"; ls /sys/class/udc 2>&1
+		echo "== net"; ip addr 2>&1
+		echo "== meminfo"; head -5 /proc/meminfo
+	} > $d/$tag-info.txt 2>&1
+	dmesg > $d/$tag-dmesg.txt 2>&1
+	cat /sys/kernel/debug/regulator/regulator_summary > $d/$tag-regulators.txt 2>&1
+	cat /proc/interrupts > $d/$tag-interrupts.txt 2>&1
+	umount_boot
+	say "logs and clock written: $dev:/logs/$tag-*"
+}
+
+# ---------------------------------------------------------------- USB
+usb_gadget() {
+	udc=$(ls /sys/class/udc 2>/dev/null | head -n1)
+	[ -n "$udc" ] || { say "no UDC, USB gadget not set up"; return 1; }
+	g=/sys/kernel/config/usb_gadget/g1
+	mkdir -p $g || return 1
+	echo 0x1d6b > $g/idVendor           # Linux Foundation
+	echo 0x0104 > $g/idProduct          # Multifunction Composite Gadget
+	echo 0x0200 > $g/bcdUSB
+	echo 0xEF > $g/bDeviceClass         # IAD (needed by Windows for composite)
+	echo 0x02 > $g/bDeviceSubClass
+	echo 0x01 > $g/bDeviceProtocol
+	mkdir -p $g/strings/0x409
+	echo "Xiaomi"                > $g/strings/0x409/manufacturer
+	echo "POCO F8 Ultra (myron)" > $g/strings/0x409/product
+	echo "myron-mainline"        > $g/strings/0x409/serialnumber
+	mkdir -p $g/functions/acm.usb0 $g/functions/ncm.usb0
+	mkdir -p $g/configs/c.1/strings/0x409
+	echo "ACM+NCM" > $g/configs/c.1/strings/0x409/configuration
+	echo 250 > $g/configs/c.1/MaxPower
+	ln -s $g/functions/acm.usb0 $g/configs/c.1/
+	ln -s $g/functions/ncm.usb0 $g/configs/c.1/
+	echo "$udc" > $g/UDC || { say "could not bind UDC ($udc)"; return 1; }
+	say "USB gadget up ($udc): ACM serial + NCM network"
+
+	sleep 1
+	ifc=$(cat $g/functions/ncm.usb0/ifname 2>/dev/null)
+	[ -n "$ifc" ] || ifc=usb0
+	ip link set lo up
+	ip addr add 172.16.42.1/24 dev "$ifc"
+	ip link set "$ifc" up
+	cat > /tmp/udhcpd.conf <<-EOF
+	start 172.16.42.2
+	end 172.16.42.20
+	interface $ifc
+	max_leases 4
+	option subnet 255.255.255.0
+	lease_file /tmp/udhcpd.leases
+	EOF
+	touch /tmp/udhcpd.leases
+	udhcpd -S /tmp/udhcpd.conf
+	telnetd -l /bin/sh -b 172.16.42.1
+	say "telnet: 172.16.42.1 (DHCP 172.16.42.2-20)"
+
+	# shell on the ACM serial port, respawned
+	( while true; do setsid sh -c 'exec sh </dev/ttyGS0 >/dev/ttyGS0 2>&1'; sleep 1; done ) &
+	ACM_LOOP=$!
+}
+
+# ---------------------------------------------------------------- root
+# Debian lives on its own GPT partition "linux" (ext4, label myron-root).
+# It is only used after checking the partition name, the ext4 magic, the
+# label and (with myron.rootsize=) its exact size; Android's super is never mounted or touched.
+# Kernel command line switches:
+#   myron.noroot    do not mount the root partition at all
+#   myron.noswitch  mount it on /newroot, but stay in the initramfs
+#   myron.rootsize=N  also require the partition to be exactly N bytes
+#                     (an extra guard against mounting the wrong partition)
+ROOT_PART=linux
+ROOT_LABEL=myron-root
+ROOT_SIZE=$(sed -n 's/.*myron\.rootsize=\([0-9]*\).*/\1/p' /proc/cmdline)
+
+find_part() {
+	n=0
+	for u in /sys/class/block/*/uevent; do
+		if grep -q "^PARTNAME=$1\$" "$u"; then
+			found=$(sed -n 's/^DEVNAME=//p' "$u")
+			n=$((n + 1))
+		fi
+	done
+	[ $n -eq 1 ] || return 1
+	echo "$found"
+}
+
+local_root() {
+	if grep -q 'myron.noroot' /proc/cmdline; then
+		say "root partition disabled (myron.noroot)"
+		return 1
+	fi
+	t=15
+	while ! dev=$(find_part $ROOT_PART); do
+		[ $t -gt 0 ] || { say "partition $ROOT_PART not found (or more than one)"; return 1; }
+		t=$((t - 1))
+		sleep 1
+	done
+	size=$(blockdev --getsize64 /dev/$dev)
+	magic=$(od -An -tx1 -j1080 -N2 /dev/$dev | tr -d ' ')
+	label=$(dd if=/dev/$dev bs=1 skip=1144 count=16 2>/dev/null | tr -d '\000')
+	if { [ -n "$ROOT_SIZE" ] && [ "$size" != "$ROOT_SIZE" ]; } || [ "$magic" != "53ef" ] || [ "$label" != "$ROOT_LABEL" ]; then
+		say "/dev/$dev ($ROOT_PART) is not the Linux root: size=$size magic=$magic label='$label'"
+		return 1
+	fi
+	mkdir -p /newroot
+	if ! mount -t ext4 -o rw,noatime /dev/$dev /newroot; then
+		say "could not mount /dev/$dev"
+		return 1
+	fi
+	say "root: /dev/$dev ($ROOT_PART, $ROOT_LABEL) mounted on /newroot"
+}
+
+# A telnet shell that keeps working in Debian even when the root fs hangs:
+# busybox is copied to /dev (devtmpfs, RAM, moved into the new root).
+RESCUE=/dev/.rescue
+rescue_shell() {
+	mkdir -p $RESCUE/bin
+	cp /bin/busybox $RESCUE/busybox
+	$RESCUE/busybox --install -s $RESCUE/bin
+	cat > $RESCUE/sh <<-EOF
+	#!$RESCUE/bin/sh
+	export PATH=$RESCUE/bin:/usr/sbin:/usr/bin:/sbin:/bin
+	exec $RESCUE/bin/sh
+	EOF
+	chmod 755 $RESCUE/sh
+	$RESCUE/bin/telnetd -l $RESCUE/sh -b 172.16.42.1
+	say "rescue telnet: 172.16.42.1:23 ($RESCUE)"
+}
+
+switch_to_root() {
+	if [ ! -e /newroot/etc/myron-switch ]; then
+		say "no /newroot/etc/myron-switch: setup mode, staying in the initramfs"
+		return 1
+	fi
+	if grep -q 'myron.noswitch' /proc/cmdline; then
+		say "myron.noswitch: staying in the initramfs"
+		return 1
+	fi
+	if [ ! -L /newroot/sbin/init ] && [ ! -x /newroot/sbin/init ]; then
+		say "no /newroot/sbin/init"
+		return 1
+	fi
+	say "switching to the root file system (switch_root)"
+	save_time
+	trap - TERM USR1 USR2
+	# processes that would exec binaries from the (soon deleted) initramfs;
+	# udhcpd keeps serving the PC
+	[ -n "$ACM_LOOP" ] && kill "$ACM_LOOP" 2>/dev/null
+	killall telnetd 2>/dev/null
+	rescue_shell
+	umount /sys/kernel/debug 2>/dev/null
+	if [ -e /run/plymouth/pid ]; then
+		/usr/bin/plymouth update-root-fs --new-root-dir=/newroot
+	fi
+	mount --move /run  /newroot/run
+	mount --move /dev  /newroot/dev
+	mount --move /proc /newroot/proc
+	mount --move /sys  /newroot/sys
+	exec switch_root /newroot /sbin/init
+}
+
+# ---------------------------------------------------------------- main
+restore_time
+# wait for what the next steps need (root partition, USB UDC), at most 10 s
+say "waiting for the root partition and USB (at most 10 s)"
+t=0
+while [ $t -lt 50 ]; do
+	find_part $ROOT_PART >/dev/null && [ -n "$(ls /sys/class/udc 2>/dev/null)" ] && break
+	sleep 0.2
+	t=$((t + 1))
+done
+say "waited $((t * 200)) ms"
+dump_logs boot1
+usb_gadget
+cat /proc/partitions
+local_root && switch_to_root
+
+# keep refreshing the logs and the saved clock: every 30 s for 5 minutes,
+# then every 5 minutes. The sleep runs in the background and is waited for,
+# so the shutdown traps above fire immediately instead of after the sleep.
+i=0
+while true; do
+	if [ $i -lt 10 ]; then sleep 30 & else sleep 300 & fi
+	wait $!
+	i=$((i + 1))
+	dump_logs latest
+done

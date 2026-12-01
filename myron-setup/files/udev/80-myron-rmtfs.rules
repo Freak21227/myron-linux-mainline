@@ -1,0 +1,2 @@
+# myron: start rmtfs when the modem's shared memory appears
+ACTION=="add", KERNEL=="qcom_rmtfs_mem*", TAG+="systemd", ENV{SYSTEMD_WANTS}+="myron-rmtfs.service"

@@ -1,0 +1,136 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0
+"""myron call audio: starts the kernel's q6apm voice session while a modem
+call is active and stops it when none is left.
+
+The DSP carries call audio between the modem and the speakers/microphones
+itself; Linux only has to power the amplifiers and the microphone path and
+flip "Voice Session Switch" (/usr/local/libexec/myron/voice-on / voice-off).
+Debian's callaudiod does not do that, so this watches ModemManager's calls
+on the system bus.
+
+The TX graph needs the ADSP audio PD (Fluence modules): it is created at
+boot by myron-adsprpcd-audiopd.service (Qualcomm fastrpc "adsprpcd audiopd").
+Creating it with hexagonrpcd -a instead left new SSC sensor clients without
+samples; with adsprpcd the sensors keep working, so it simply stays up.
+"""
+import subprocess
+import sys
+
+from gi.repository import Gio, GLib
+
+MM = 'org.freedesktop.ModemManager1'
+CALL = MM + '.Call'
+ACTIVE, HELD = 4, 5  # MMCallState
+ON = '/usr/local/libexec/myron/voice-on'
+OFF = '/usr/local/libexec/myron/voice-off'
+
+bus = Gio.bus_get_sync(Gio.BusType.SYSTEM, None)
+session_on = False
+
+
+def log(*args):
+    print(*args, flush=True)
+
+
+def get_property(path, iface, name):
+    reply = bus.call_sync(MM, path, 'org.freedesktop.DBus.Properties', 'Get',
+                          GLib.Variant('(ss)', (iface, name)), None,
+                          Gio.DBusCallFlags.NONE, 5000, None)
+    return reply.unpack()[0]
+
+
+def calls_in_progress():
+    """Number of calls in ACTIVE or HELD state, None if ModemManager is away.
+
+    Calls are not in ModemManager's ObjectManager (only modems are): they are
+    listed in each modem's Modem.Voice "Calls" property."""
+    try:
+        reply = bus.call_sync(MM, '/org/freedesktop/ModemManager1',
+                              'org.freedesktop.DBus.ObjectManager', 'GetManagedObjects',
+                              None, None, Gio.DBusCallFlags.NONE, 5000, None)
+    except GLib.Error as e:
+        if 'ServiceUnknown' not in e.message and 'NameHasNoOwner' not in e.message:
+            log('ModemManager query failed:', e.message)
+        return None
+    count = 0
+    for modem, ifaces in reply.unpack()[0].items():
+        voice = ifaces.get(MM + '.Modem.Voice')
+        if not voice:
+            continue
+        for call in voice.get('Calls', []):
+            try:
+                state = get_property(call, CALL, 'State')
+            except GLib.Error as e:
+                log('call', call, 'state unreadable:', e.message)
+                continue
+            if state in (ACTIVE, HELD):
+                count += 1
+    return count
+
+
+def run(cmd):
+    result = subprocess.run([cmd], capture_output=True, text=True)
+    out = (result.stdout + result.stderr).strip()
+    log(cmd, 'rc', result.returncode, out)
+    return result.returncode == 0
+
+
+def systemctl(*args):
+    result = subprocess.run(['systemctl', *args], capture_output=True, text=True)
+    log('systemctl', *args, 'rc', result.returncode, (result.stdout + result.stderr).strip())
+    return result.returncode == 0
+
+
+def start_session():
+    return run(ON)
+
+
+def stop_session():
+    run(OFF)
+
+
+def on_call_signal(conn, sender, path, iface, member, params):
+    if member == 'StateChanged':
+        old, new, reason = params.unpack()
+        log('call', path, 'state', old, '->', new, 'reason', reason)
+    evaluate()
+
+
+def evaluate(*_):
+    global session_on
+    count = calls_in_progress()
+    if count is None:
+        # ModemManager is away (restart): keep the session as it is, the
+        # modem may still be carrying a call.
+        return True
+    if count and not session_on:
+        log('call active: starting the voice session')
+        session_on = start_session()
+    elif not count and session_on:
+        log('no call left: stopping the voice session')
+        stop_session()
+        session_on = False
+    return True
+
+
+def main():
+    bus.signal_subscribe(MM, CALL, 'StateChanged', None, None,
+                         Gio.DBusSignalFlags.NONE, on_call_signal)
+    bus.signal_subscribe(MM, MM + '.Modem.Voice', None, None, None,
+                         Gio.DBusSignalFlags.NONE, evaluate)
+    bus.signal_subscribe(MM, 'org.freedesktop.DBus.ObjectManager', None, None, None,
+                         Gio.DBusSignalFlags.NONE, evaluate)
+    bus.signal_subscribe('org.freedesktop.DBus', 'org.freedesktop.DBus',
+                         'NameOwnerChanged', '/org/freedesktop/DBus', MM,
+                         Gio.DBusSignalFlags.NONE, evaluate)
+    GLib.timeout_add_seconds(5, evaluate)
+    # Never leave a session from a previous run behind
+    run(OFF)
+    evaluate()
+    log('watching ModemManager calls')
+    GLib.MainLoop().run()
+
+
+if __name__ == '__main__':
+    sys.exit(main())

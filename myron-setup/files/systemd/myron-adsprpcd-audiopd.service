@@ -1,0 +1,21 @@
+[Unit]
+Description=ADSP audio PD listener for calls (fastrpc adsprpcd audiopd, myron)
+# Fluence and the other voice modules come from the stock dsp partition.
+ConditionPathExists=/usr/share/qcom/kaanapali/Xiaomi/myron-audio/dsp/adsp
+After=dev-fastrpc\x2dadsp\x2dsecure.device myron-sensors-settle.service
+Before=iio-sensor-proxy.service myron-call-audio.service
+
+[Service]
+Type=exec
+ExecStart=@ADSPRPCD@ audiopd
+# Sensor clients set up while the audio PD is still being created never get
+# samples: hold iio-sensor-proxy back until it has settled.
+ExecStartPost=/bin/sleep 10
+Restart=on-failure
+RestartSec=5
+# AEE_ENOMEMORY AEE_EITEMBUSY
+RestartPreventExitStatus=2 32
+RestartForceExitStatus=SIGTERM
+
+[Install]
+WantedBy=multi-user.target

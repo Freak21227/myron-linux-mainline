@@ -118,7 +118,7 @@ def format_parts(adb, args, info, gpt):
         targets.append((p, dev))
     esp, root_part = targets
     commands = [f"mkfs.fat -F 32 -n ESP {esp[1]}",
-                f"mke2fs -F -t ext4 -L {shlex.quote(root_part[0]['name'])} {root_part[1]}"]
+                f"mke2fs -F -t ext4 -L {shlex.quote(args.root_label)} {root_part[1]}"]
     print('Will run in recovery:\n  ' + '\n  '.join(commands))
     confirmation = f"{adb.serial} format {esp[0]['name']}+{root_part[0]['name']}"
     answer = input(f'Type exactly: {confirmation}\n> ')
@@ -141,6 +141,8 @@ def main():
     parser.add_argument('--esp-mib', type=int, default=512)
     parser.add_argument('--esp-name', default='esp')
     parser.add_argument('--root-name', default='linux')
+    parser.add_argument('--root-label', default='myron-root',
+                        help='ext4 label; the myron initramfs only mounts a root with this label')
     args = parser.parse_args()
     try:
         adb = ADB(args.adb, args.serial)

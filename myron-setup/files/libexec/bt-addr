@@ -1,0 +1,23 @@
+#!/bin/sh
+# Give the WCN7860 Bluetooth controller its address: the chip comes up
+# "unconfigured" (no public address); stock Android sets it from persist.
+# Address = Wi-Fi MAC from persist/wlan/wlan_mac.bin + 1, see /etc/myron/bt-addr.
+#
+# The firmware download takes a few seconds after hci0 appears; until the
+# controller is registered as unconfigured, MGMT_OP_SET_PUBLIC_ADDRESS fails.
+# Keep retrying until it succeeds (the chip is reset on every boot, so it is
+# always unconfigured at this point). btmgmt public-addr does nothing without
+# a tty, hence the small bt-set-addr helper.
+addr=$(cat /etc/myron/bt-addr) || exit 0
+i=0
+while [ $i -lt 90 ]; do
+	if [ -e /sys/class/bluetooth/hci0 ] &&
+	   /usr/local/libexec/myron/bt-set-addr 0 "$addr" >/dev/null 2>&1; then
+		echo "public address set after ${i}s"
+		exit 0
+	fi
+	i=$((i + 1))
+	sleep 1
+done
+echo "could not set the hci0 public address" >&2
+exit 1

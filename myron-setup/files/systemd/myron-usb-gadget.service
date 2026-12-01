@@ -1,0 +1,7 @@
+[Unit]
+Description=USB gadget: ACM serial + NCM ethernet (myron)
+After=sys-kernel-config.mount
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/libexec/myron/usb-gadget

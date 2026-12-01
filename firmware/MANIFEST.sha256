@@ -1,0 +1,17 @@
+# sha256 of the firmware files used on the reference phone (POCO F8 Ultra, HyperOS stock
+# firmware of 2026-11). Your files may differ after an Android update; that is fine.
+ed7916ca84e663d63fa94b0d40cc8c222e362e6cff860c539a8cca30d3721b68  qcom/gen80200_aqe.fw
+7e2f9381dbae6ba3eda632e51e07377a90a9549e2e164a033255ab4ecd431ba8  qcom/gen80200_gmu.bin
+1f1c7bae8050a9910902ec42b3d741ff3a68bc21114dea966a502ade2a9b606d  qcom/gen80200_sqe.fw
+39f4ad3c60268fea433b4a31d18c712d59befefaa1e6b9ec21fc272fdcfa26e8  qcom/kaanapali/xiaomi/myron/adsp.mbn
+fe012a0b718c1b9d5da753d2797a961250d8602a0f1bbe86dddd7fb71057ae24  qcom/kaanapali/xiaomi/myron/adsp_dtb.mbn
+66ce8531efb7979d234e0f0eabbe18d038ac97da771a8a194f613df8f0724e81  qcom/kaanapali/xiaomi/myron/adspr.jsn
+12ac2f3ae8ced12aa4b06b3ab3a01bc4d8efe1c92ebea503c002f209a6ec176f  qcom/kaanapali/xiaomi/myron/adsps.jsn
+982a99853495e34726b8e44697fdfad303334de0a67cbf6cde306c8f1731000b  qcom/kaanapali/xiaomi/myron/adspua.jsn
+a792fd58cb97d87c3deabf11fce7b2bc65c75c82c9a718501d85dbd9d2160a5d  qcom/kaanapali/xiaomi/myron/gen80200_zap.mbn
+74b40c2caa3dae0865abb2741555aa8dcfefb4be1796ab78e670c6097f32bc57  qcom/kaanapali/xiaomi/myron/ipa_fws.mbn
+b6e1ac8a7444171b10aa14a807f9e29e968b4ebbd054d8075d45f9c3899ab1e8  qcom/kaanapali/xiaomi/myron/modem.mbn
+cf77ce40660af53b85d7e2cc454439c5902c3ba201e2a71d29e6226d594f5216  qcom/kaanapali/xiaomi/myron/modem_dtb.mbn
+07138bd0e249fa43db4eeb1a4516037db3bfe4bb88285e8c36f594be2b2a4b43  qcom/kaanapali/xiaomi/myron/modemr.jsn
+a72c7f86a7f6d57f12e24a74bd9d17d69487fef651e427c05d7e38d85c904ddc  qcom/kaanapali/xiaomi/myron/modemuo.jsn
+# + qcom/kaanapali/xiaomi/myron/modem_pr/ and modem_oem/ (564 files, modem configuration from modem_X)

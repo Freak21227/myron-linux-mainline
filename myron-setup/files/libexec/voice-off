@@ -1,0 +1,11 @@
+#!/bin/sh
+# Stop the q6apm voice session, only if it runs. The amplifiers are left to
+# UCM (callaudiod switches the card back to HiFi after the call), except the
+# earpiece fallback of myron-voice-on: the top amplifier back on "stereo".
+amixer -c0 cget name="Voice Session Switch" | grep -q ": values=on" || exit 0
+a() { amixer -q -c0 cset name="$1" "$2" || echo "FAILED: $1=$2"; }
+a "Voice Session Switch" off
+a "VA_AIF1_CAP Mixer DEC0" off
+if amixer -c0 cget name="Top Profile" | grep -q ": values=1"; then
+	a "Top Amp Switch" off; a "Top Profile" stereo
+fi

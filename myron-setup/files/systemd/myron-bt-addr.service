@@ -1,0 +1,12 @@
+[Unit]
+Description=Set the Bluetooth public address (myron)
+After=bluetooth.service
+Wants=bluetooth.service
+ConditionPathExists=/etc/myron/bt-addr
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/libexec/myron/bt-addr
+
+[Install]
+WantedBy=bluetooth.target

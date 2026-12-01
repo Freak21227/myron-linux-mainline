@@ -1,0 +1,4 @@
+# USB-C in device role: a UDC appears -> bind the gadget
+SUBSYSTEM=="udc", ACTION=="add", TAG+="systemd", ENV{SYSTEMD_WANTS}+="myron-usb-gadget.service"
+# let NetworkManager run our NCM interface (85-nm-unmanaged.rules skips gadgets)
+SUBSYSTEM=="net", ENV{DEVTYPE}=="gadget", KERNEL=="usb0", ENV{NM_UNMANAGED}="0"

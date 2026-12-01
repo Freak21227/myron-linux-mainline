@@ -1,0 +1,31 @@
+From 6d4a4fd5c4099239655d451bb2fd8907b25f5f87 Mon Sep 17 00:00:00 2001
+From: Freak21227 <myron@localhost>
+Date: Sun, 29 Nov 2026 19:18:17 +0300
+Subject: [PATCH 09/12] turnip: Reset the LRZ controls after the end-of-pass
+ LRZ flush on A8XX, as freedreno does, so a large fast-cleared LRZ buffer no
+ longer hangs the GPU
+
+From DroidDeck Drivers (github.com/Droid-Deck/Drivers) patches/lrz/0001-tu-a8xx-lrz-reset-cntl-after-flush.patch
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/freedreno/vulkan/tu_lrz.cc | 3 +++
+ 1 file changed, 3 insertions(+)
+
+diff --git a/src/freedreno/vulkan/tu_lrz.cc b/src/freedreno/vulkan/tu_lrz.cc
+index 92b24538..7cfa760a 100644
+--- a/src/freedreno/vulkan/tu_lrz.cc
++++ b/src/freedreno/vulkan/tu_lrz.cc
+@@ -929,6 +929,9 @@ tu_lrz_tiling_end(struct tu_cmd_buffer *cmd, struct tu_cs *cs)
+    } else {
+       tu_emit_event_write<CHIP>(cmd, cs, FD_LRZ_FLUSH);
+    }
++
++   if (CHIP >= A8XX)
++      tu6_write_lrz_cntl<CHIP>(cmd, cs, {});
+ }
+ TU_GENX(tu_lrz_tiling_end);
+ 
+-- 
+2.53.0
+

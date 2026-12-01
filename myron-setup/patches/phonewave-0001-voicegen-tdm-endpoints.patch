@@ -1,0 +1,59 @@
+From 3fa8bdd50a36e89ba32f9b0ce54df7ad86dd1685 Mon Sep 17 00:00:00 2001
+From: myron <myron@localhost>
+Date: Sun, 29 Nov 2026 15:07:35 +0300
+Subject: [PATCH] voicegen: TDM and Audio IF endpoints, PRIMARY_TDM_RX_0
+ (myron, local)
+
+---
+ services/audio/voicegen/voiceprofile.py | 21 +++++++++++++++++++++
+ 1 file changed, 21 insertions(+)
+
+diff --git a/services/audio/voicegen/voiceprofile.py b/services/audio/voicegen/voiceprofile.py
+index 2aec9b4..bbd4f44 100644
+--- a/services/audio/voicegen/voiceprofile.py
++++ b/services/audio/voicegen/voiceprofile.py
+@@ -35,6 +35,10 @@ I2S_INTF_CFG = 0x08001019
+ MFC = 0x07001015
+ MFC_OUTPUT_MEDIA_FORMAT = 0x08001024
+ CODEC_DMA_INTF_CFG = 0x08001063
++# Audio IF (QAIF) endpoints, as Kaanapali's TDM/PCM/I2S interfaces
++AUDIO_IF_INTF_CFG, HW_EP_FRAME_DURATION = 0x08001B11, 0x08001B2F
++# LPAIF TDM endpoints (MODULE_ID_TDM_SINK/SOURCE)
++TDM_INTF_CFG, HW_EP_FRAME_SIZE_FACTOR = 0x0800101B, 0x08001018
+ VCPM_VSID, VCPM_TX_CHANNELS, VCPM_CAL_KEYS = 0x080011BC, 0x08001310, 0x0800116B
+ VCPM_CAL_TABLE = 0x08001163
+ VOLUME_LEVEL, VOLUME_BOOST, BWE = 0x08001166, 0x080011B6, 0x08001167
+@@ -43,6 +47,7 @@ PCM = 1  # DATA_FORMAT_FIXED_POINT
+ PORTS = {
+     'PRIMARY_MI2S_RX': 16, 'SECONDARY_MI2S_RX': 18, 'TERTIARY_MI2S_RX': 20,
+     'QUATERNARY_MI2S_RX': 22, 'QUINARY_MI2S_RX': 127,
++    'PRIMARY_TDM_RX_0': 24,
+     'WSA_CODEC_DMA_RX_0': 105, 'RX_CODEC_DMA_RX_0': 113,
+     'TX_CODEC_DMA_TX_0': 114, 'TX_CODEC_DMA_TX_3': 120, 'VA_CODEC_DMA_TX_0': 110,
+ }
+@@ -252,6 +257,22 @@ def build(voice, recording, channels, levels):
+             lpaif, interface, line, word_select = side['i2s']
+             data += param(side['endpoint'], I2S_INTF_CFG,
+                           struct.pack('<IIHH', lpaif, interface, line, word_select))
++        if 'tdm' in side:
++            # lpaif type, interface, sync source, data out enable, slot mask,
++            # slots per frame, slot width, sync mode, inverted sync, data
++            # delay; as the kernel's audioreach_tdm_set_media_format()
++            data += param(side['endpoint'], TDM_INTF_CFG,
++                          struct.pack('<IIHHIHHHHHH', *side['tdm'], 0))
++            data += param(side['endpoint'], HW_EP_FRAME_SIZE_FACTOR, u32s(1))
++        if 'audio_if' in side:
++            # qaif_type, interface, mode (0 TDM, 1 PCM, 2 I2S), data out
++            # enable, slot mask, slots per frame, slot width, lane mask,
++            # frame sync rate, sync source, sync mode, inverted sync, data
++            # delay, bit clock type, inverted internal / external bit clock;
++            # as the kernel's audioreach_audio_if_set_media_format()
++            data += param(side['endpoint'], AUDIO_IF_INTF_CFG,
++                          struct.pack('<HHHHIHHIIHHHHHBB', *side['audio_if']))
++            data += param(side['endpoint'], HW_EP_FRAME_DURATION, u32s(1000, 1, 1, 100000))
+         if 'codec_dma' in side:
+             lpaif, interface = side['codec_dma']
+             data += param(side['endpoint'], CODEC_DMA_INTF_CFG,
+-- 
+2.43.0
+

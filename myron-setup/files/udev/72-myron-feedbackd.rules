@@ -1,0 +1,2 @@
+# POCO F8 Ultra (myron): Qualcomm PMIH0108 haptics (qcom-spmi-haptics driver) for feedbackd
+SUBSYSTEM=="input", KERNEL=="event*", ENV{ID_INPUT}=="1", SUBSYSTEMS=="input", ATTRS{name}=="qcom-spmi-haptics", TAG+="uaccess", ENV{FEEDBACKD_TYPE}="vibra"

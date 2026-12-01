@@ -1,0 +1,107 @@
+# Optimized clang build of the myron (POCO F8 Ultra) kernel:
+# newest kernel.org clang, ThinLTO + AutoFDO + Propeller (profiles from
+# kernel-build/profiles when present) + MLGO (optional: needs an LLVM built
+# with the models, cached).
+# See kernel-build/fastbuild.sh.
+name: myron kernel
+
+on:
+  push:
+    branches: [main]
+    paths: ['kernel', 'kernel-build/**', '.github/workflows/kernel.yml']
+  workflow_dispatch:
+    inputs:
+      mlgo:
+        description: 'MLGO: use (and if needed build) LLVM with the ML regalloc model'
+        type: boolean
+        default: false
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  LLVM_REF: llvmorg-23.1.6
+  TF_VERSION: 2.16.2
+  TOOLCHAIN_DIR: /opt/llvm-mlgo
+
+jobs:
+  toolchain:
+    if: ${{ inputs.mlgo }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+          sparse-checkout: kernel-build
+      - id: cache
+        uses: actions/cache@v4
+        with:
+          path: /opt/llvm-mlgo
+          key: llvm-mlgo-${{ env.LLVM_REF }}-tf${{ env.TF_VERSION }}
+      - name: Build LLVM with the MLGO models
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y cmake ninja-build python3-venv
+          sudo mkdir -p "$TOOLCHAIN_DIR" && sudo chown "$USER" "$TOOLCHAIN_DIR"
+          LINK_JOBS=1 TOOLCHAIN_WORK=$RUNNER_TEMP/tc kernel-build/fastbuild.sh toolchain
+          rm -rf "$TOOLCHAIN_DIR"/lib/*.a "$TOOLCHAIN_DIR"/include
+
+  build:
+    needs: toolchain
+    if: ${{ !cancelled() && (needs.toolchain.result == 'success' || needs.toolchain.result == 'skipped') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 330
+    steps:
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          df -h /
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+          submodules: true
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y bc bison flex cpio kmod gnupg curl \
+            libssl-dev libelf-dev python3 xz-utils
+      - name: Restore MLGO toolchain
+        if: ${{ inputs.mlgo }}
+        uses: actions/cache/restore@v4
+        with:
+          path: /opt/llvm-mlgo
+          key: llvm-mlgo-${{ env.LLVM_REF }}-tf${{ env.TF_VERSION }}
+          fail-on-cache-miss: true
+      - name: Build
+        env:
+          MLGO: ${{ inputs.mlgo && '1' || '0' }}
+          # empty: newest kernel.org LLVM, downloaded and signature checked
+          LLVM_BIN: ${{ inputs.mlgo && '/opt/llvm-mlgo/bin' || '' }}
+        run: kernel-build/fastbuild.sh build
+      - name: Summary
+        run: |
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
+          cat kernel/out-fast/dist/BUILDINFO kernel/out-fast/dist/SHA256SUMS >> "$GITHUB_STEP_SUMMARY"
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: myron-kernel-${{ github.sha }}
+          path: |
+            kernel/out-fast/dist/vmlinuz.efi
+            kernel/out-fast/dist/kaanapali-xiaomi-myron.dtb
+            kernel/out-fast/dist/modules-*.tar.gz
+            kernel/out-fast/dist/SHA256SUMS
+            kernel/out-fast/dist/BUILDINFO
+            kernel/out-fast/dist/config
+          if-no-files-found: error
+          retention-days: 30
+      # needed to turn perf data recorded with this kernel into profiles
+      - uses: actions/upload-artifact@v4
+        with:
+          name: myron-vmlinux-${{ github.sha }}
+          path: kernel/out-fast/dist/vmlinux.xz
+          compression-level: 0
+          retention-days: 30

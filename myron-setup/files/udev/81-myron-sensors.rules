@@ -1,0 +1,8 @@
+# POCO F8 Ultra (myron): the ADSP sensor PD also has an accelerometer
+# (lsm6dsv); Debian only tags light and compass. The proximity sensor is left
+# out: it never reports "near" by itself, and while the call audio PD runs it
+# got stuck at "near", so GNOME kept the screen off for the whole call.
+SUBSYSTEM=="misc", KERNEL=="fastrpc-adsp-secure", ENV{IIO_SENSOR_PROXY_TYPE}+="ssc-accel"
+# The SSC reports Android axes; same conversion as the other libssc phones
+# in pmaports (Xiaomi elish/pipa/miatoll, Fairphone 4/5, Nothing Phone 1).
+SUBSYSTEM=="misc", KERNEL=="fastrpc-adsp-secure", ENV{ACCEL_MOUNT_MATRIX}="-1, 0, 0; 0, -1, 0; 0, 0, -1"

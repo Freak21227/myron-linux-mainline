@@ -1,0 +1,14 @@
+# POCO F8 Ultra (myron): TFTP over QRTR for the modem. Read-only files come
+# from the modem's firmware directory, writable ones from /var/lib/tqftpserv
+# (seeded once by myron-setup from persist, read only).
+[Unit]
+Description=QRTR TFTP service for the modem (myron)
+Before=ModemManager.service
+
+[Service]
+ExecStart=/usr/local/bin/tqftpserv
+Restart=always
+StateDirectory=tqftpserv
+
+[Install]
+WantedBy=multi-user.target

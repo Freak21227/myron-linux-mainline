@@ -1,0 +1,17 @@
+# Every re-attach of hexagonrpcd at boot leaves earlier sensor clients
+# without data: hold back iio-sensor-proxy and the display manager until the
+# sensor PD has settled.
+[Unit]
+Description=Wait for the ADSP sensor PD to settle (myron)
+After=myron-sensors.service
+Wants=myron-sensors.service
+Before=iio-sensor-proxy.service display-manager.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/libexec/myron/sensors-settle
+TimeoutStartSec=90
+
+[Install]
+WantedBy=multi-user.target

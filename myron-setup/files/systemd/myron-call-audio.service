@@ -1,0 +1,13 @@
+[Unit]
+Description=Call audio: q6apm voice session while a modem call is active (myron)
+After=ModemManager.service sound.target myron-adsprpcd-audiopd.service
+
+[Service]
+Type=exec
+ExecStart=/usr/local/libexec/myron/call-audio
+ExecStopPost=/usr/local/libexec/myron/voice-off
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target

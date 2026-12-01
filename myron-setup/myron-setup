@@ -1,0 +1,1193 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0
+#
+# myron-setup: make the hardware of the Xiaomi POCO F8 Ultra (myron, SM8850)
+# work on a freshly installed systemd distribution running the myron kernel:
+# modem + mobile data, calls with audio, speakers, microphones, sensors,
+# haptics, Wi-Fi, Bluetooth, USB gadget and the GPU.
+#
+# Run as root on the phone, from this directory (the files/, lib/, patches/
+# and data/ next to it are used):
+#
+#   ./myron-setup [install]   set everything up (default)
+#   ./myron-setup check       report what is set up and what works
+#   ./myron-setup list        list the components
+#   ./myron-setup deps        list the distribution packages it needs
+#
+# Options:
+#   --only a,b     only these components      --skip a,b  all but these
+#   --slot a|b     Android slot to take the firmware from (default: active)
+#   --regdom CC    Wi-Fi regulatory country, e.g. TR (cfg80211 module option)
+#   --no-packages  do not install distribution packages
+#   --mesa auto|build|skip   GPU userspace: build Mesa only if the
+#                  distribution's does not drive the Adreno 840 (default auto)
+#   -y, --yes      do not ask for confirmation
+#
+# Safety: Android's partitions are only ever READ. Block devices are opened
+# read only (vfat "ro", ext4 "ro,noload" so no journal replay, logical
+# partitions are copied out of super by a reader that opens it O_RDONLY).
+# Nothing is written outside the root file system. Files owned by
+# distribution packages are not overwritten: firmware that may also come
+# from linux-firmware goes to /lib/firmware/updates, units are added under
+# /etc/systemd/system, programs built here go to /usr/local.
+#
+# Supported: Debian/Ubuntu (apt), Fedora (dnf), Arch Linux ARM (pacman);
+# others work with --no-packages once the packages listed by "deps" are
+# installed by hand.
+
+set -Eeuo pipefail
+shopt -s nullglob
+
+VERSION=1
+HERE=$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)
+FILES=$HERE/files
+STATE=/var/lib/myron-setup
+CACHE=/var/cache/myron-setup
+SRC=$CACHE/src
+LOG=/var/log/myron-setup.log
+LIBEXEC=/usr/local/libexec/myron
+UNITS=/etc/systemd/system
+SHARE=/usr/share/qcom/kaanapali/Xiaomi
+AP=(python3 -I "$HERE/lib/androidparts.py")
+
+# Pinned sources (all verified to build the stack that runs on the phone)
+QRTR_URL=https://github.com/linux-msm/qrtr.git
+QRTR_REV=b51ffaf22707b6000ecfb894c5b750f3bb7843b2             # v1.2
+RMTFS_URL=https://github.com/linux-msm/rmtfs.git
+RMTFS_REV=b30a3eb38f9af283f18dbd3c7755653efc52c094            # v1.3
+TQFTP_URL=https://github.com/linux-msm/tqftpserv.git
+TQFTP_REV=b31de6db4f31d09119293203d39636b827f16321            # v1.3
+HEXRPC_URL=https://github.com/linux-msm/hexagonrpc.git
+HEXRPC_REV=da7a3742ab8d5273a281b70ee11f16fb2cb6a690           # + patches/hexagonrpc-0001
+FASTRPC_URL=https://github.com/qualcomm/fastrpc/archive/refs/tags/v1.0.9.tar.gz
+FASTRPC_SHA256=127f729a9fd34cbcdcc254a93702442ebe309e826b7be68be2c1ba6efde113a1
+MM_URL=https://gitlab.freedesktop.org/mobile-broadband/ModemManager.git
+MM_REV=f2b9ab1ad78d322f32134a444b5b54c6e8160e19               # 1.24.2 + patches/modemmanager-*
+LIBSSC_URL=https://codeberg.org/DylanVanAssche/libssc.git
+LIBSSC_REV=0cf77b93b55752da34dca2dcecc06fca8665184b           # v0.4.4
+IIOSP_URL=https://gitlab.freedesktop.org/hadess/iio-sensor-proxy.git
+IIOSP_REV=0085ddf8ecb173a1c5fcf2344aa40e561125354f            # 3.9
+PHONEWAVE_URL=https://github.com/denialwm/phonewave.git
+PHONEWAVE_REV=41a6dae505942153cba538c6bf10a9e8d70cbbf0        # + patches/phonewave-0001
+MESA_URL=https://gitlab.freedesktop.org/mesa/mesa.git
+MESA_REV=8a9009e0482c8770933c7f2661872677cf013f6e             # runs the Adreno 840 here
+# voice.bin made from the stock ACDB of firmware OS4.0.1.0 (the one tested)
+VOICE_MD5=802dcfaf756eeb84747fc09747b82132
+
+COMPONENTS=(firmware modem modemmanager sensors audio voice haptics wifi bluetooth usb gpu video)
+declare -A DESC=(
+	[firmware]="ADSP, modem, IPA, SoCCP and GPU firmware from the Android partitions"
+	[modem]="rmtfs + tqftpserv (built here), modem recovery rule, EFS copies"
+	[modemmanager]="ModemManager 1.24.2 with the call-start crash fix (built here)"
+	[sensors]="patched hexagonrpcd, sensor configs/registry, iio-sensor-proxy with SSC"
+	[audio]="speaker/mic topology, amplifier tuning, UCM, WirePlumber fix"
+	[voice]="call audio: voice profile from the stock ACDB, adsprpcd audio PD, call watcher"
+	[haptics]="vibrator for feedbackd (udev rule + theme)"
+	[wifi]="WCN7860 firmware, stock MAC address, regulatory database"
+	[bluetooth]="WCN7860 Bluetooth firmware and public address"
+	[usb]="USB gadget (serial + ethernet 172.16.42.1) when a PC is attached"
+	[gpu]="Adreno 840 zap shader and microcode, Mesa if needed"
+	[video]="Iris video decoder/encoder firmware, GStreamer/FFmpeg V4L2 codecs"
+)
+
+# --------------------------------------------------------------------------
+# helpers
+
+if [ -t 1 ]; then B=$'\e[1m' G=$'\e[32m' Y=$'\e[33m' R=$'\e[31m' N=$'\e[0m'
+else B='' G='' Y='' R='' N=''; fi
+log() { printf '%s\n' "${B}==${N} $*"; }
+ok() { printf '%s\n' "   ${G}ok${N} $*"; }
+warn() { printf '%s\n' "   ${Y}warning:${N} $*" >&2; WARNINGS+=("$*"); }
+die() { printf '%s\n' "${R}myron-setup: $*${N}" >&2; exit 1; }
+WARNINGS=()
+
+on_error() {
+	local rc=$? line=$1 cmd=$2
+	printf '%s\n' "${R}myron-setup: failed (exit $rc) at line $line: $cmd${N}" >&2
+	printf '%s\n' "  full log: $LOG" >&2
+}
+
+# install a file only if its content changed; DEST's directory is created
+put() { # put MODE SRC DEST
+	local mode=$1 src=$2 dst=$3
+	if [ -f "$dst" ] && cmp -s "$src" "$dst"; then
+		chmod "$mode" "$dst"
+		return 0
+	fi
+	install -D -m "$mode" "$src" "$dst.myron-new"
+	mv -f "$dst.myron-new" "$dst"
+	echo "$dst" >> "$STATE/files"
+}
+
+put_text() { # put_text MODE DEST <<< content
+	local tmp
+	tmp=$(mktemp)
+	cat > "$tmp"
+	put "$1" "$tmp" "$2"
+	rm -f "$tmp"
+}
+
+# put a firmware file unless a package already provides the same path:
+# then it goes to the higher-priority updates/ directory instead.
+put_fw() { # put_fw SRC RELPATH
+	local src=$1 rel=$2 dst=$FWDIR/$2
+	if [ -e "$dst" ] && ! grep -qxF "$dst" "$STATE/files" 2>/dev/null; then
+		dst=$FWDIR/updates/$rel
+	fi
+	put 0644 "$src" "$dst"
+}
+
+unit_put() { # unit_put SRC NAME [sed script]
+	local tmp
+	tmp=$(mktemp)
+	if [ $# -ge 3 ]; then sed -e "$3" "$1" > "$tmp"; else cp "$1" "$tmp"; fi
+	put 0644 "$tmp" "$UNITS/$2"
+	rm -f "$tmp"
+	RELOAD=1
+}
+
+dropin_put() { # dropin_put SRC UNIT
+	put 0644 "$1" "$UNITS/$2.d/myron.conf"
+	RELOAD=1
+}
+
+mask_units() {
+	local u
+	for u in "$@"; do
+		if [ "$(readlink "$UNITS/$u" 2>/dev/null)" != /dev/null ]; then
+			systemctl stop "$u" 2>/dev/null || true
+			systemctl mask "$u" >/dev/null
+			echo "mask $u" >> "$STATE/files"
+			ok "masked $u"
+		fi
+	done
+}
+
+enable_units() {
+	systemctl daemon-reload
+	RELOAD=
+	systemctl enable "$@" >/dev/null
+}
+
+have() { command -v "$1" >/dev/null 2>&1; }
+
+need_cmds() {
+	local c missing=()
+	for c in "$@"; do have "$c" || missing+=("$c"); done
+	[ ${#missing[@]} -eq 0 ] || die "missing commands: ${missing[*]} (install them, or run without --no-packages)"
+}
+
+# --------------------------------------------------------------------------
+# packages
+
+PM=
+detect_pm() {
+	if have apt-get; then PM=apt
+	elif have dnf; then PM=dnf
+	elif have pacman; then PM=pacman
+	else PM=none; fi
+}
+
+# name per package manager: apt|dnf|pacman ("-" = not packaged there)
+declare -A PKG=(
+	[python3]="python3|python3|python"
+	[python3-gi]="python3-gi|python3-gobject|python-gobject"
+	[curl]="curl|curl|curl"
+	[git]="git|git|git"
+	[ca]="ca-certificates|ca-certificates|ca-certificates"
+	[xz]="xz-utils|xz|xz"
+	[erofs]="erofs-utils|erofs-utils|erofs-utils"
+	[alsa-utils]="alsa-utils|alsa-utils|alsa-utils"
+	[alsa-ucm]="alsa-ucm-conf|alsa-ucm|alsa-ucm-conf"
+	[modemmanager]="modemmanager|ModemManager|modemmanager"
+	[iio-sensor-proxy]="iio-sensor-proxy|iio-sensor-proxy|iio-sensor-proxy"
+	[bluez]="bluez|bluez|bluez"
+	[regdb]="wireless-regdb|wireless-regdb|wireless-regdb"
+	[feedbackd]="feedbackd|feedbackd|-"
+	[eglinfo]="mesa-utils-bin|egl-utils|mesa-utils"
+	[gst-v4l2]="gstreamer1.0-plugins-good gstreamer1.0-tools|gstreamer1-plugins-good gstreamer1|gst-plugins-good gstreamer"
+	[v4l-utils]="v4l-utils|v4l-utils|v4l-utils"
+	[ffmpeg]="ffmpeg|ffmpeg-free|ffmpeg"
+	[cc]="build-essential|gcc gcc-c++ make|base-devel"
+	[pkgconf]="pkgconf|pkgconf-pkg-config|pkgconf"
+	[meson]="meson ninja-build|meson ninja-build|meson ninja"
+	[autotools]="autoconf automake libtool|autoconf automake libtool|autoconf automake libtool"
+	[udev-dev]="libudev-dev|systemd-devel|systemd"
+	[lzma-dev]="liblzma-dev|xz-devel|xz"
+	[zstd-dev]="libzstd-dev|libzstd-devel|zstd"
+	[yaml-dev]="libyaml-dev|libyaml-devel|libyaml"
+	[bsd-dev]="libbsd-dev|libbsd-devel|libbsd"
+	[glib-dev]="libglib2.0-dev libglib2.0-dev-bin|glib2-devel|glib2"
+	[gudev-dev]="libgudev-1.0-dev|libgudev-devel|libgudev"
+	[systemd-dev]="libsystemd-dev systemd-dev|systemd-devel|systemd"
+	[dbus-dev]="libdbus-1-dev|dbus-devel|dbus"
+	[polkit-dev]="libpolkit-gobject-1-dev|polkit-devel|polkit"
+	[qmi-dev]="libqmi-glib-dev|libqmi-devel|libqmi"
+	[mbim-dev]="libmbim-glib-dev|libmbim-devel|libmbim"
+	[qrtr-glib-dev]="libqrtr-glib-dev|libqrtr-glib-devel|libqrtr-glib"
+	[gettext]="gettext|gettext-devel|gettext"
+	[protobuf-c]="libprotobuf-c-dev protobuf-c-compiler|protobuf-c-devel protobuf-c-compiler|protobuf-c"
+	[mesa-dev]="python3-mako python3-yaml python3-packaging bison flex glslang-tools libdrm-dev libexpat1-dev zlib1g-dev libwayland-dev wayland-protocols libwayland-egl-backend-dev libx11-dev libxext-dev libxfixes-dev libxcb-glx0-dev libxcb-shm0-dev libx11-xcb-dev libxcb-dri3-dev libxcb-present-dev libxcb-randr0-dev libxcb-sync-dev libxcb-keysyms1-dev libxshmfence-dev libxxf86vm-dev libxrandr-dev libglvnd-dev libelf-dev|python3-mako python3-pyyaml python3-packaging bison flex glslang libdrm-devel expat-devel zlib-ng-compat-devel wayland-devel wayland-protocols-devel libX11-devel libXext-devel libXfixes-devel libxcb-devel libxshmfence-devel libXxf86vm-devel libXrandr-devel libglvnd-devel elfutils-libelf-devel|python-mako python-yaml python-packaging bison flex glslang libdrm expat zlib wayland wayland-protocols libx11 libxext libxfixes libxcb libxshmfence libxxf86vm libxrandr libglvnd libelf"
+)
+
+pkg_names() {
+	local k f i
+	case $PM in apt) i=1 ;; dnf) i=2 ;; pacman) i=3 ;; *) return 0 ;; esac
+	for k in "$@"; do
+		[ -n "${PKG[$k]+x}" ] || die "internal: no package key $k"
+		f=$(cut -d'|' -f"$i" <<< "${PKG[$k]}")
+		[ "$f" = - ] && continue
+		read -ra f <<< "$f"
+		printf '%s\n' "${f[@]}"
+	done
+}
+
+APT_UPDATED='' PACMAN_SYNCED=''
+pkg_install() { # pkg_install KEY...   (fails if a package cannot be installed)
+	[ "$NO_PACKAGES" = 1 ] && return 0
+	local names
+	mapfile -t names < <(pkg_names "$@")
+	[ ${#names[@]} -gt 0 ] || return 0
+	case $PM in
+	apt)
+		if [ -z "$APT_UPDATED" ]; then apt-get update -q; APT_UPDATED=1; fi
+		DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends "${names[@]}" ;;
+	dnf) dnf install -y "${names[@]}" ;;
+	pacman)
+		# a fresh install may have no package databases yet; never -Sy
+		# without -u (partial upgrades break Arch)
+		if [ -z "$PACMAN_SYNCED" ]; then
+			pacman -Syu --needed --noconfirm "${names[@]}"; PACMAN_SYNCED=1
+		else
+			pacman -S --needed --noconfirm "${names[@]}"
+		fi ;;
+	*) die "no supported package manager; install by hand: $*" ;;
+	esac
+}
+
+pkg_try() { # pkg_try KEY  (optional package: warn when unavailable)
+	[ "$NO_PACKAGES" = 1 ] && return 0
+	[ -n "$(pkg_names "$1")" ] || { warn "$1 is not packaged for $PM"; return 0; }
+	pkg_install "$1" || warn "could not install $1"
+}
+
+# --------------------------------------------------------------------------
+# sources
+
+fetch_git() { # fetch_git NAME URL REV -> $SRC/NAME at REV, clean
+	local name=$1 url=$2 rev=$3 dir=$SRC/$1
+	if [ ! -d "$dir/.git" ]; then
+		rm -rf "$dir"
+		git init -q "$dir"
+		git -C "$dir" remote add origin "$url"
+	fi
+	if ! git -C "$dir" cat-file -e "$rev^{commit}" 2>/dev/null; then
+		git -C "$dir" fetch -q --depth 1 origin "$rev" 2>/dev/null ||
+			git -C "$dir" fetch -q origin
+	fi
+	git -C "$dir" -c advice.detachedHead=false checkout -q -f "$rev"
+	git -C "$dir" clean -qfdx
+	[ "$(git -C "$dir" rev-parse HEAD)" = "$rev" ] || die "$name: checkout is not $rev"
+}
+
+apply_patch() { # apply_patch DIR PATCH
+	git -C "$1" apply --check "$2" || die "$(basename "$2") does not apply to $1"
+	git -C "$1" apply "$2"
+}
+
+built() { [ -f "$STATE/built/$1" ] && [ "$(cat "$STATE/built/$1")" = "$2" ]; }
+mark_built() { mkdir -p "$STATE/built"; echo "$2" > "$STATE/built/$1"; }
+
+JOBS=$(nproc)
+
+# Private libraries of the programs built here (libqrtr, libhexagonrpc):
+# found through the programs' RUNPATH, so they never replace or shadow the
+# distribution's libraries of the same name.
+MYLIB=/usr/local/lib/myron
+
+lib_put() { # lib_put DIR NAME: copy DIR/NAME.so* (files and links) to $MYLIB
+	local f n=0
+	mkdir -p "$MYLIB"
+	for f in "$1/$2".so*; do
+		# skip meson's object directories (NAME.so.X.p/)
+		if [ -d "$f" ] && [ ! -L "$f" ]; then continue; fi
+		cp -P --remove-destination "$f" "$MYLIB/"
+		n=$((n + 1))
+	done
+	[ $n -gt 0 ] || die "no $2.so* in $1"
+	echo "$MYLIB/$2.so" >> "$STATE/files"
+}
+
+# libqrtr for rmtfs and tqftpserv: the kernel has the QRTR name service,
+# nothing else is installed from qrtr.
+QRTR_PREFIX=$CACHE/qrtr
+build_qrtr() {
+	built qrtr "$QRTR_REV" && [ -e "$MYLIB/libqrtr.so.1" ] && return 0
+	log "building libqrtr"
+	fetch_git qrtr "$QRTR_URL" "$QRTR_REV"
+	rm -rf "$QRTR_PREFIX"
+	meson setup "$SRC/qrtr/_b" "$SRC/qrtr" --prefix="$QRTR_PREFIX" --libdir=lib \
+		-Dqrtr-ns=disabled -Dsystemd-service=disabled >/dev/null
+	meson compile -C "$SRC/qrtr/_b" -j "$JOBS" >/dev/null
+	meson install -C "$SRC/qrtr/_b" >/dev/null
+	lib_put "$QRTR_PREFIX/lib" libqrtr
+	mark_built qrtr "$QRTR_REV"
+}
+
+build_rmtfs() {
+	built rmtfs "$RMTFS_REV" && [ -x /usr/local/bin/rmtfs ] && return 0
+	build_qrtr
+	log "building rmtfs"
+	fetch_git rmtfs "$RMTFS_URL" "$RMTFS_REV"
+	# the generated QMI sources are in git: keep make from calling qmic
+	touch "$SRC/rmtfs"/qmi_*.c "$SRC/rmtfs"/qmi_*.h
+	make -C "$SRC/rmtfs" -j "$JOBS" rmtfs \
+		CFLAGS="-O2 -Wall -I$QRTR_PREFIX/include" \
+		LDFLAGS="-L$QRTR_PREFIX/lib -Wl,-rpath,$MYLIB -lqrtr -ludev -lpthread" >/dev/null
+	install -D -m 0755 "$SRC/rmtfs/rmtfs" /usr/local/bin/rmtfs
+	echo /usr/local/bin/rmtfs >> "$STATE/files"
+	ldd /usr/local/bin/rmtfs | grep -q "$MYLIB/libqrtr" || die "rmtfs does not find $MYLIB/libqrtr"
+	mark_built rmtfs "$RMTFS_REV"
+}
+
+build_tqftpserv() {
+	built tqftpserv "$TQFTP_REV" && [ -x /usr/local/bin/tqftpserv ] && return 0
+	build_qrtr
+	log "building tqftpserv"
+	fetch_git tqftpserv "$TQFTP_URL" "$TQFTP_REV"
+	PKG_CONFIG_PATH=$QRTR_PREFIX/lib/pkgconfig meson setup "$SRC/tqftpserv/_b" "$SRC/tqftpserv" \
+		--prefix=/usr/local -Dsystemd-unit-prefix="$SRC/tqftpserv/_units" \
+		-Dc_link_args="-Wl,-rpath,$MYLIB" >/dev/null
+	meson compile -C "$SRC/tqftpserv/_b" -j "$JOBS" >/dev/null
+	install -D -m 0755 "$SRC/tqftpserv/_b/tqftpserv" /usr/local/bin/tqftpserv
+	echo /usr/local/bin/tqftpserv >> "$STATE/files"
+	ldd /usr/local/bin/tqftpserv | grep -q "$MYLIB/libqrtr" || die "tqftpserv does not find $MYLIB/libqrtr"
+	mark_built tqftpserv "$TQFTP_REV"
+}
+
+# --------------------------------------------------------------------------
+# Android partitions (read only)
+
+MOUNTS=()
+cleanup() {
+	local m
+	for ((m = ${#MOUNTS[@]} - 1; m >= 0; m--)); do
+		umount "${MOUNTS[m]}" 2>/dev/null || umount -l "${MOUNTS[m]}" 2>/dev/null || true
+		rmdir "${MOUNTS[m]}" 2>/dev/null || true
+	done
+	MOUNTS=()
+}
+
+partdev() { # partdev LABEL -> /dev/sdXN (must be a block device)
+	local link=/dev/disk/by-partlabel/$1 dev
+	[ -e "$link" ] || die "no partition labelled $1"
+	dev=$(readlink -f "$link")
+	[ -b "$dev" ] || die "$link is not a block device"
+	echo "$dev"
+}
+
+# mount_ro LABEL FSTYPE: mount read only, mount point in $MNT. Not to be
+# called in a subshell: the mount is recorded for cleanup.
+MNT=
+mount_ro() {
+	local label=$1 fs=$2 dev type mnt opts
+	dev=$(partdev "$label")
+	type=$(blkid -o value -s TYPE "$dev" || true)
+	[ "$type" = "$fs" ] || die "$label ($dev) is \"$type\", expected $fs: refusing to mount it"
+	mnt=$(mktemp -d "$CACHE/mnt-$label.XXXXXX")
+	case $fs in
+	ext4) opts=ro,noload,noatime,nodev,nosuid,noexec ;;
+	vfat) opts=ro,shortname=lower,nodev,nosuid,noexec ;;
+	*) die "internal: mount_ro $fs" ;;
+	esac
+	mount -t "$fs" -o "$opts" "$dev" "$mnt"
+	MOUNTS+=("$mnt")
+	findmnt -no OPTIONS "$mnt" | tr , '\n' | grep -qx ro || die "$mnt is not read only"
+	MNT=$mnt
+}
+
+# find a file case-insensitively (FAT file names)
+find_ci() { # find_ci DIR NAME
+	find "$1" -maxdepth 1 -iname "$2" -print -quit
+}
+
+ANDROID=$CACHE/android
+SLOT=
+
+android_slot() {
+	if [ -n "$SLOT" ]; then return 0; fi
+	SLOT=$("${AP[@]}" slot) || die "cannot find the active Android slot: use --slot a|b"
+	ok "Android slot $SLOT"
+}
+
+# Copy what is needed from the Android partitions into $ANDROID (once).
+android_extract() {
+	[ -f "$ANDROID/.done-$SLOT" ] && return 0
+	log "reading the Android partitions (slot $SLOT, read only)"
+	rm -rf "$ANDROID"
+	mkdir -p "$ANDROID"/{image,bt,dsp,persist,vendor,odm}
+	local m img f
+
+	# modem_X: the firmware image partition (FAT)
+	mount_ro "modem_$SLOT" vfat; m=$MNT
+	img=$(find_ci "$m" image)
+	[ -n "$img" ] || die "modem_$SLOT has no image/ directory"
+	cp -r --no-preserve=mode,ownership "$img/." "$ANDROID/image/"
+	ok "modem_$SLOT image/"
+
+	mount_ro "bluetooth_$SLOT" vfat; m=$MNT
+	img=$(find_ci "$m" image)
+	[ -n "$img" ] || die "bluetooth_$SLOT has no image/ directory"
+	for f in "$img"/brh*; do cp --no-preserve=mode,ownership "$f" "$ANDROID/bt/"; done
+	ok "bluetooth_$SLOT image/brh*"
+
+	mount_ro "dsp_$SLOT" ext4; m=$MNT
+	[ -d "$m/adsp" ] || die "dsp_$SLOT has no adsp/ directory"
+	cp -r --no-preserve=mode,ownership "$m/adsp" "$ANDROID/dsp/"
+	ok "dsp_$SLOT adsp/"
+
+	mount_ro persist ext4; m=$MNT
+	[ -d "$m/sensors/registry/registry" ] || die "persist has no sensors/registry/registry"
+	cp -r --no-preserve=mode,ownership "$m/sensors/registry/registry" "$ANDROID/persist/registry"
+	if [ -f "$m/wlan/wlan_mac.bin" ]; then
+		cp --no-preserve=mode,ownership "$m/wlan/wlan_mac.bin" "$ANDROID/persist/"
+	fi
+	if [ -d "$m/rfs/msm/mpss" ]; then
+		mkdir -p "$ANDROID/persist/mpss"
+		cp -r --no-preserve=ownership "$m/rfs/msm/mpss/." "$ANDROID/persist/mpss/"
+	fi
+	ok "persist sensors registry, Wi-Fi MAC, modem config"
+	cleanup
+
+	# vendor_X and odm_X are logical partitions inside super (EROFS)
+	local super part
+	super=$(partdev super)
+	for part in vendor odm; do
+		"${AP[@]}" lp-extract "$super" "$SLOT" "${part}_$SLOT" "$ANDROID/$part.img"
+		[ "$(od -An -tx4 -j1024 -N4 "$ANDROID/$part.img" | tr -d ' ')" = e0f5e1e2 ] ||
+			die "${part}_$SLOT is not EROFS"
+		fsck.erofs --extract="$ANDROID/$part" "$ANDROID/$part.img" >/dev/null ||
+			die "could not extract ${part}_$SLOT (erofs-utils too old?)"
+		rm -f "$ANDROID/$part.img"
+		ok "${part}_$SLOT"
+	done
+	touch "$ANDROID/.done-$SLOT"
+}
+
+# file from vendor or odm, whichever has it
+vendor_file() { # vendor_file RELPATH...
+	local p
+	for p in "$@"; do
+		[ -e "$ANDROID/$p" ] && { echo "$ANDROID/$p"; return 0; }
+	done
+	return 1
+}
+
+# squash NAME DEST: image/NAME.mdt + .bNN -> DEST. Returns 1 only when there
+# is no NAME.mdt; every other failure ends the script (it may be called in
+# a condition, where errexit does not apply).
+squash() {
+	local mdt
+	mdt=$(find_ci "$ANDROID/image" "$1.mdt")
+	[ -n "$mdt" ] || return 1
+	"${AP[@]}" squash "$mdt" "$CACHE/$1.mbn" || die "could not join $mdt"
+	put_fw "$CACHE/$1.mbn" "$2" || die "could not install $2"
+	rm -f "$CACHE/$1.mbn"
+	return 0
+}
+
+# --------------------------------------------------------------------------
+# components
+
+c_firmware() {
+	local d=qcom/kaanapali/xiaomi/myron f n
+	android_extract
+	log "firmware -> $FWDIR/$d"
+	squash adsp "$d/adsp.mbn" || die "no adsp.mdt in modem_$SLOT"
+	squash adsp_dtb "$d/adsp_dtb.mbn" || die "no adsp_dtb.mdt in modem_$SLOT"
+	squash modem "$d/modem.mbn" || die "no modem.mdt in modem_$SLOT"
+	squash modem_dtb "$d/modem_dtb.mbn" || die "no modem_dtb.mdt in modem_$SLOT"
+	squash ipa_fws "$d/ipa_fws.mbn" || die "no ipa_fws.mdt in modem_$SLOT"
+	# SoCCP is started by the boot firmware; Linux needs it only to restart it
+	if squash soccp "$d/soccp.mbn"; then squash soccp_dtb "$d/soccp_dtb.mbn" || true
+	else warn "no soccp.mdt in modem_$SLOT (only needed to restart the SoCCP)"; fi
+	for f in "$ANDROID"/image/*.jsn; do
+		n=$(basename "$f" | tr '[:upper:]' '[:lower:]')
+		case $n in adsp*|modem*) put_fw "$f" "$d/$n" ;; esac
+	done
+	for n in modem_pr modem_oem; do
+		f=$(find_ci "$ANDROID/image" "$n")
+		[ -n "$f" ] || die "no $n/ in modem_$SLOT"
+		while IFS= read -r -d '' g; do
+			put_fw "$g" "$d/$n/${g#"$f"/}"
+		done < <(find "$f" -type f -print0)
+	done
+	ok "ADSP, modem, IPA, modem configuration"
+
+	# Adreno 840: zap shader (signed for this phone) and microcode
+	f=$(vendor_file vendor/firmware/gen80200_zap.mbn odm/firmware/gen80200_zap.mbn) ||
+		die "no gen80200_zap.mbn in vendor or odm"
+	put_fw "$f" "$d/gen80200_zap.mbn"
+	for n in gen80200_sqe.fw gen80200_gmu.bin gen80200_aqe.fw; do
+		f=$(vendor_file "vendor/firmware/$n" "odm/firmware/$n") || die "no $n in vendor or odm"
+		put_fw "$f" "qcom/$n"
+	done
+	ok "Adreno 840 zap shader and microcode"
+	cat <<-EOF
+	   note: the ADSP and GPU firmware must also be in the initramfs the
+	         phone boots with (they load before the root file system); the
+	         myron ESP initramfs already has them.
+	EOF
+}
+
+c_modem() {
+	pkg_install cc pkgconf meson udev-dev lzma-dev zstd-dev git
+	android_extract
+	# Distribution units that must never run here: rmtfs -P would serve
+	# Android's own EFS partitions, the populate service mounts persist
+	# writable, the kernel already has the QRTR name service and PD mapper.
+	mask_units rmtfs.service rmtfs-dir.service tqftpserv.service \
+		tqftpserv-populate-readwrite.service pd-mapper.service qrtr-ns.service
+	build_rmtfs
+	build_tqftpserv
+
+	log "modem EFS copies for rmtfs (read only on the partitions)"
+	local pair part file
+	install -d -m 0700 /var/lib/rmtfs
+	for pair in modemst1:modem_fs1 modemst2:modem_fs2 fsc:modem_fsc fsg:modem_fsg; do
+		part=$(partdev "${pair%%:*}")
+		file=/var/lib/rmtfs/${pair#*:}
+		if [ -s "$file" ]; then ok "$file exists (kept: the modem writes to it)"; continue; fi
+		(umask 077; cat "$part" > "$file.tmp")
+		mv "$file.tmp" "$file"
+		ok "copied ${pair%%:*} -> $file"
+	done
+	if [ ! -f /var/lib/tqftpserv/readwrite_ready ]; then
+		install -d /var/lib/tqftpserv
+		if [ -d "$ANDROID/persist/mpss" ]; then
+			cp -r "$ANDROID/persist/mpss/." /var/lib/tqftpserv/
+		fi
+		touch /var/lib/tqftpserv/readwrite_ready
+		ok "seeded /var/lib/tqftpserv from persist"
+	fi
+	unit_put "$FILES/systemd/myron-rmtfs.service" myron-rmtfs.service
+	unit_put "$FILES/systemd/myron-tqftpserv.service" myron-tqftpserv.service
+	put 0644 "$FILES/udev/80-myron-rmtfs.rules" /etc/udev/rules.d/80-myron-rmtfs.rules
+	put 0644 "$FILES/udev/80-myron-modem-recovery.rules" /etc/udev/rules.d/80-myron-modem-recovery.rules
+	enable_units myron-rmtfs.service myron-tqftpserv.service
+	ok "rmtfs, tqftpserv"
+}
+
+c_modemmanager() {
+	pkg_install modemmanager cc pkgconf meson git glib-dev gudev-dev systemd-dev dbus-dev \
+		polkit-dev qmi-dev mbim-dev qrtr-glib-dev gettext
+	local v
+	v=$( (ModemManager --version 2>/dev/null || /usr/sbin/ModemManager --version 2>/dev/null) |
+		grep -oE '[0-9]+\.[0-9]+(\.[0-9]+)?' | head -1 || true)
+	# 9317cbc4 is in no release up to 1.24.2; 1.26 will have it
+	if [ -n "$v" ] && [ "$(printf '%s\n1.25.90\n' "$v" | sort -V | head -1)" = 1.25.90 ]; then
+		ok "ModemManager $v already has the fix"
+		return 0
+	fi
+	if ! built modemmanager "$MM_REV" || [ ! -x /usr/local/sbin/ModemManager ]; then
+		log "building ModemManager 1.24.2 with the call-start crash fix"
+		fetch_git modemmanager "$MM_URL" "$MM_REV"
+		apply_patch "$SRC/modemmanager" "$HERE/patches/modemmanager-netlink-uaf-9317cbc4.patch"
+		# private libdir: its libmm-glib must not shadow the distribution's
+		meson setup "$SRC/modemmanager/_b" "$SRC/modemmanager" --prefix=/usr/local \
+			--libdir=lib/myron-mm -Dc_link_args="-Wl,-rpath,/usr/local/lib/myron-mm" \
+			--sysconfdir=/etc --localstatedir=/var --buildtype=release \
+			-Dqrtr=true -Dqmi=true -Dmbim=true -Dpolkit=strict \
+			-Dsystemdsystemunitdir=no -Dudevdir=/usr/local/lib/udev \
+			-Ddbus_policy_dir=/usr/local/share/dbus-1/system.d \
+			-Dintrospection=false -Dvapi=false -Dman=false -Dgtk_doc=false \
+			-Dbash_completion=false -Dtests=false -Dexamples=false >/dev/null
+		meson compile -C "$SRC/modemmanager/_b" -j "$JOBS" >/dev/null
+		meson install -C "$SRC/modemmanager/_b" >/dev/null
+		echo /usr/local/sbin/ModemManager >> "$STATE/files"
+		mark_built modemmanager "$MM_REV"
+	fi
+	/usr/local/sbin/ModemManager --version >/dev/null || die "the built ModemManager does not run"
+	dropin_put "$FILES/systemd/modemmanager-myron.conf" ModemManager.service
+	enable_units ModemManager.service
+	ok "ModemManager 1.24.2+fix (/usr/local/sbin, used through a unit drop-in)"
+}
+
+LDCONF_DONE=
+need_ldconfig() {
+	[ -n "$LDCONF_DONE" ] && return 0
+	put_text 0644 /etc/ld.so.conf.d/myron-local.conf <<-'EOF'
+	# myron-setup: libraries built for the phone
+	/usr/local/lib
+	EOF
+	ldconfig
+	LDCONF_DONE=1
+}
+
+iio_binary() {
+	systemctl show -p ExecStart --value iio-sensor-proxy.service 2>/dev/null |
+		grep -oE 'path=[^ ;]+' | head -1 | cut -d= -f2
+}
+
+c_sensors() {
+	pkg_install iio-sensor-proxy cc pkgconf meson git
+	android_extract
+	mask_units hexagonrpcd-adsp-rootpd.service hexagonrpcd-adsp-sensorspd.service \
+		hexagonrpcd-sdsp.service
+	local u
+	while read -r u _; do
+		if [ -n "$u" ]; then mask_units "$u"; fi
+	done < <(systemctl list-unit-files --no-legend 'hexagonrpcd*' 2>/dev/null || true)
+
+	if ! built hexagonrpc "$HEXRPC_REV" || [ ! -x "$LIBEXEC/hexagonrpcd-myron" ] ||
+	   [ ! -e "$MYLIB/libhexagonrpc.so" ]; then
+		log "building hexagonrpcd (+ registry writes, odm configs)"
+		fetch_git hexagonrpc "$HEXRPC_URL" "$HEXRPC_REV"
+		apply_patch "$SRC/hexagonrpc" "$HERE/patches/hexagonrpc-0001-myron-sensors-registry-writes-odm.patch"
+		# not "meson install": it would add the generic hexagonrpcd units
+		meson setup "$SRC/hexagonrpc/_b" "$SRC/hexagonrpc" --buildtype=release \
+			-Dc_link_args="-Wl,-rpath,$MYLIB" >/dev/null
+		meson compile -C "$SRC/hexagonrpc/_b" -j "$JOBS" >/dev/null
+		lib_put "$SRC/hexagonrpc/_b/libhexagonrpc" libhexagonrpc
+		put 0755 "$SRC/hexagonrpc/_b/hexagonrpcd/hexagonrpcd" "$LIBEXEC/hexagonrpcd-myron"
+		ldd "$LIBEXEC/hexagonrpcd-myron" | grep -q "$MYLIB/libhexagonrpc" ||
+			die "hexagonrpcd-myron does not find $MYLIB/libhexagonrpc"
+		mark_built hexagonrpc "$HEXRPC_REV"
+	fi
+
+	log "sensor configuration -> $SHARE/myron"
+	local cfg reg
+	cfg=$(vendor_file odm/etc/sensors/config vendor/etc/sensors/config) || die "no sensors config in odm or vendor"
+	[ -f "$cfg/json.lst" ] || die "$cfg has no json.lst"
+	reg=$(vendor_file vendor/etc/sensors/sns_reg_config odm/etc/sensors/sns_reg_config) ||
+		die "no sns_reg_config in vendor or odm"
+	rm -rf "$SHARE/myron.new"
+	mkdir -p "$SHARE/myron.new/sensors" "$SHARE/myron.new/dsp"
+	cp -r "$cfg" "$SHARE/myron.new/sensors/config"
+	cp "$reg" "$SHARE/myron.new/sensors/sns_reg.conf"
+	cp -r "$ANDROID/persist/registry" "$SHARE/myron.new/sensors/registry"
+	chmod -R u=rwX,go=rX "$SHARE/myron.new"
+	rm -rf "$SHARE/myron"
+	mv "$SHARE/myron.new" "$SHARE/myron"
+	echo "$SHARE/myron" >> "$STATE/files"
+	ok "$(find "$SHARE/myron/sensors/config" -type f | wc -l) configs, registry from persist"
+	if [ -d /var/lib/myron-sensors/sensors ]; then
+		ok "keeping the working copy /var/lib/myron-sensors (delete it to start over)"
+	fi
+
+	put 0755 "$FILES/libexec/sensors-settle" "$LIBEXEC/sensors-settle"
+	unit_put "$FILES/systemd/myron-sensors.service" myron-sensors.service
+	unit_put "$FILES/systemd/myron-sensors-settle.service" myron-sensors-settle.service
+	dropin_put "$FILES/systemd/iio-sensor-proxy-myron.conf" iio-sensor-proxy.service
+	put 0644 "$FILES/udev/81-myron-sensors.rules" /etc/udev/rules.d/81-myron-sensors.rules
+
+	# iio-sensor-proxy must have SSC (libssc) support
+	local bin
+	bin=$(iio_binary)
+	if [ -n "$bin" ] && [ "$bin" != /usr/local/libexec/iio-sensor-proxy ] &&
+	   ldd "$bin" 2>/dev/null | grep -q libssc; then
+		ok "iio-sensor-proxy ($bin) has SSC support"
+		rm -f "$UNITS/iio-sensor-proxy.service.d/myron-ssc.conf"
+	else
+		build_iio_ssc
+		put 0644 "$FILES/systemd/iio-sensor-proxy-myron-ssc.conf" \
+			"$UNITS/iio-sensor-proxy.service.d/myron-ssc.conf"
+		RELOAD=1
+	fi
+	enable_units myron-sensors.service myron-sensors-settle.service iio-sensor-proxy.service
+	ok "sensors"
+}
+
+build_iio_ssc() {
+	pkg_install glib-dev gudev-dev polkit-dev systemd-dev qmi-dev protobuf-c
+	if ! built libssc "$LIBSSC_REV"; then
+		log "building libssc"
+		fetch_git libssc "$LIBSSC_URL" "$LIBSSC_REV"
+		meson setup "$SRC/libssc/_b" "$SRC/libssc" --prefix=/usr/local --libdir=lib \
+			--buildtype=release >/dev/null
+		meson compile -C "$SRC/libssc/_b" -j "$JOBS" >/dev/null
+		meson install -C "$SRC/libssc/_b" >/dev/null
+		mark_built libssc "$LIBSSC_REV"
+	fi
+	need_ldconfig
+	if ! built iio-sensor-proxy "$IIOSP_REV" || [ ! -x /usr/local/libexec/iio-sensor-proxy ]; then
+		log "building iio-sensor-proxy with SSC support"
+		fetch_git iio-sensor-proxy "$IIOSP_URL" "$IIOSP_REV"
+		PKG_CONFIG_PATH=/usr/local/lib/pkgconfig meson setup "$SRC/iio-sensor-proxy/_b" \
+			"$SRC/iio-sensor-proxy" --prefix=/usr/local --libdir=lib --buildtype=release \
+			-Dssc-support=enabled -Dudevrulesdir=/usr/local/lib/udev/rules.d \
+			-Dsystemdsystemunitdir="$SRC/iio-sensor-proxy/_units" >/dev/null
+		meson compile -C "$SRC/iio-sensor-proxy/_b" -j "$JOBS" >/dev/null
+		meson install -C "$SRC/iio-sensor-proxy/_b" >/dev/null
+		mark_built iio-sensor-proxy "$IIOSP_REV"
+	fi
+	ldd /usr/local/libexec/iio-sensor-proxy | grep -q libssc || die "built iio-sensor-proxy lacks libssc"
+	ok "iio-sensor-proxy 3.9 with SSC (/usr/local)"
+}
+
+c_audio() {
+	pkg_install alsa-utils alsa-ucm
+	android_extract
+	local f
+	[ -f /usr/share/alsa/ucm2/lib/card-init.conf ] ||
+		die "alsa-ucm-conf is missing or too old (no ucm2/lib/card-init.conf)"
+	log "audio: amplifier tuning, topology, UCM"
+	f=$(vendor_file odm/firmware/tfa98xx.cnt vendor/firmware/tfa98xx.cnt) || die "no tfa98xx.cnt in odm or vendor"
+	put_fw "$f" qcom/kaanapali/xiaomi/myron/tfa98xx.cnt
+	put_fw "$FILES/topology/Xiaomi-Myron-tplg.bin" qcom/kaanapali/Xiaomi-Myron-tplg.bin
+	while IFS= read -r -d '' f; do
+		put 0644 "$f" "/usr/share/alsa/ucm2/${f#"$FILES"/usr/share/alsa/ucm2/}"
+	done < <(find "$FILES/usr/share/alsa/ucm2" -type f -print0)
+	# qcom-phone-utils forces S16LE on every ALSA device; the speakers play
+	# 16-bit streams as silence (their topology now only offers S32_LE)
+	if [ -f /usr/share/wireplumber/wireplumber.conf.d/50-qcom-phone-tweaks.conf ]; then
+		put 0644 "$FILES/misc/wireplumber-50-qcom-phone-tweaks.conf" \
+			/etc/wireplumber/wireplumber.conf.d/50-qcom-phone-tweaks.conf
+		ok "masked qcom-phone-utils' S16LE WirePlumber rule"
+	fi
+	ok "speakers (3x TFA9865), microphones (VA DMIC), UCM HiFi + Voice Call"
+}
+
+build_fastrpc() {
+	if built fastrpc "$FASTRPC_SHA256" && [ -n "$(adsprpcd_path)" ]; then return 0; fi
+	pkg_install cc pkgconf autotools yaml-dev bsd-dev curl
+	log "building Qualcomm fastrpc 1.0.9 (adsprpcd)"
+	local t=$SRC/fastrpc-1.0.9.tar.gz
+	mkdir -p "$SRC"
+	curl -fsSL --retry 3 -o "$t.part" "$FASTRPC_URL"
+	echo "$FASTRPC_SHA256  $t.part" | sha256sum -c --quiet - || die "fastrpc tarball checksum mismatch"
+	mv "$t.part" "$t"
+	rm -rf "$SRC/fastrpc-1.0.9"
+	tar -C "$SRC" -xzf "$t"
+	(
+		cd "$SRC/fastrpc-1.0.9"
+		autoreconf -is >/dev/null 2>&1
+		# its udev rule would start adsprpcd + adsprpcd_audiopd for
+		# /dev/fastrpc-adsp-secure next to ours and hexagonrpcd (a second
+		# listener on the ADSP): keep its units, rules and sysusers out
+		./configure --prefix=/usr/local --libdir=/usr/local/lib \
+			--with-config-base-dir=/usr/share/qcom \
+			--with-systemdsystemunitdir="$SRC/fastrpc-unused/units" \
+			--with-udevrulesdir="$SRC/fastrpc-unused/udev" \
+			--with-sysusersdir="$SRC/fastrpc-unused/sysusers" >/dev/null
+		make -j "$JOBS" >/dev/null
+		make install >/dev/null
+	)
+	need_ldconfig
+	[ -n "$(adsprpcd_path)" ] || die "adsprpcd was not installed"
+	mark_built fastrpc "$FASTRPC_SHA256"
+}
+
+adsprpcd_path() {
+	local p
+	for p in /usr/local/bin/adsprpcd /usr/local/sbin/adsprpcd; do
+		[ -x "$p" ] && { echo "$p"; return 0; }
+	done
+	return 0
+}
+
+make_voice_profile() {
+	local out=$CACHE/voice.bin vg=$SRC/phonewave/services/audio/voicegen vault=
+	# Xiaomi keeps the phone's audio calibration in odm (vendor only has
+	# Qualcomm's reference boards); voice.toml names it relative to that root
+	for vault in "$ANDROID/odm" "$ANDROID/vendor" ''; do
+		[ -n "$vault" ] && [ -f "$vault/etc/acdbdata/Mi/Mi_acdb_cal.acdb" ] && break
+	done
+	[ -n "$vault" ] || die "no etc/acdbdata/Mi/Mi_acdb_cal.acdb in odm or vendor"
+	python3 -c 'import sys, tomllib; sys.exit(sys.version_info < (3, 11))' 2>/dev/null ||
+		die "voicegen needs Python 3.11 or later"
+	if ! built voicegen "$PHONEWAVE_REV" || [ ! -x "$vg/build/voicegen" ]; then
+		log "building Phonewave voicegen (ARGS graph services, host build)"
+		if [ ! -d "$SRC/phonewave/.git" ]; then
+			rm -rf "$SRC/phonewave"
+			git clone -q --filter=blob:none --no-checkout "$PHONEWAVE_URL" "$SRC/phonewave"
+			git -C "$SRC/phonewave" sparse-checkout set services/audio/voicegen
+		fi
+		git -C "$SRC/phonewave" -c advice.detachedHead=false checkout -q -f "$PHONEWAVE_REV"
+		git -C "$SRC/phonewave" clean -qfdx services/audio/voicegen
+		apply_patch "$SRC/phonewave" "$HERE/patches/phonewave-0001-voicegen-tdm-endpoints.patch"
+		# ARGS' acdb/ats always includes glib.h but only gets the glib
+		# include path with --with-glib, which voicegen does not pass
+		CPATH=$(pkg-config --cflags-only-I glib-2.0 | sed 's/-I//g; s/ \+/:/g; s/:$//') \
+			make -C "$vg" JOBS="$JOBS" >/dev/null
+		mark_built voicegen "$PHONEWAVE_REV"
+	fi
+	log "voice profile from the stock ACDB"
+	(cd "$vg" && python3 ./voiceprofile.py "$HERE/data/voice.toml" "$CACHE/voice-v2.bin" \
+		--vault "$vault") >/dev/null
+	python3 -I "$HERE/data/mvsa-v2-to-v1.py" "$CACHE/voice-v2.bin" "$out" 2>/dev/null
+	if [ "$(md5sum < "$out" | cut -d' ' -f1)" = "$VOICE_MD5" ]; then
+		ok "voice profile identical to the tested one"
+	else
+		warn "voice profile differs from the tested one (other Android firmware version?): calls may need checking"
+	fi
+	put_fw "$out" qcom/kaanapali/xiaomi/myron/voice.bin
+}
+
+c_voice() {
+	pkg_install python3 python3-gi alsa-utils git curl cc autotools pkgconf glib-dev
+	android_extract
+	# q6voiced reacts to calls on its own; the generic fastrpc units would add a
+	# second listener on the ADSP (sensors then lose their data)
+	mask_units q6voiced.service adsprpcd.service adsprpcd_audiopd.service
+	log "ADSP audio PD libraries -> $SHARE/myron-audio/dsp/adsp"
+	rm -rf "$SHARE/myron-audio.new"
+	mkdir -p "$SHARE/myron-audio.new/dsp"
+	cp -r "$ANDROID/dsp/adsp" "$SHARE/myron-audio.new/dsp/adsp"
+	chmod -R u=rwX,go=rX "$SHARE/myron-audio.new"
+	rm -rf "$SHARE/myron-audio"
+	mv "$SHARE/myron-audio.new" "$SHARE/myron-audio"
+	echo "$SHARE/myron-audio" >> "$STATE/files"
+	ok "$(find "$SHARE/myron-audio/dsp/adsp" -type f | wc -l) libraries"
+	put 0644 "$FILES/misc/xiaomi-myron.yaml" /usr/share/qcom/conf.d/xiaomi-myron.yaml
+	build_fastrpc
+	make_voice_profile
+	put 0755 "$FILES/libexec/voice-on" "$LIBEXEC/voice-on"
+	put 0755 "$FILES/libexec/voice-off" "$LIBEXEC/voice-off"
+	put 0755 "$FILES/libexec/call-audio" "$LIBEXEC/call-audio"
+	unit_put "$FILES/systemd/myron-adsprpcd-audiopd.service" myron-adsprpcd-audiopd.service \
+		"s|@ADSPRPCD@|$(adsprpcd_path)|"
+	unit_put "$FILES/systemd/myron-call-audio.service" myron-call-audio.service
+	enable_units myron-adsprpcd-audiopd.service myron-call-audio.service
+	ok "call audio (earpiece/speaker chosen by WirePlumber's Voice Call profiles)"
+}
+
+c_haptics() {
+	pkg_try feedbackd
+	put 0644 "$FILES/udev/72-myron-feedbackd.rules" /etc/udev/rules.d/72-myron-feedbackd.rules
+	put 0644 "$FILES/usr/local/share/feedbackd/themes/xiaomi,myron.json" \
+		"/usr/local/share/feedbackd/themes/xiaomi,myron.json"
+	ok "vibrator tagged for feedbackd, theme xiaomi,myron (key presses 0.61 x 40 ms)"
+}
+
+# Wi-Fi MAC from persist/wlan/wlan_mac.bin ("Intf0MacAddress=..." text or 6
+# raw bytes); prints aa:bb:cc:dd:ee:ff, nothing if unusable
+stock_mac() {
+	local f=$ANDROID/persist/wlan_mac.bin
+	[ -f "$f" ] || return 0
+	python3 -I - "$f" <<-'EOF'
+	import re, sys
+	data = open(sys.argv[1], 'rb').read()
+	m = re.search(rb'Intf0MacAddress\s*=\s*([0-9A-Fa-f]{12})', data) or \
+	    re.search(rb'(?<![0-9A-Fa-f])([0-9A-Fa-f]{12})(?![0-9A-Fa-f])', data)
+	mac = bytes.fromhex(m.group(1).decode()) if m else (data if len(data) == 6 else None)
+	if mac and any(mac) and mac != b'\xff' * 6 and not mac[0] & 1:
+	    print(':'.join('%02x' % b for b in mac))
+	EOF
+}
+
+c_wifi() {
+	pkg_try regdb
+	android_extract
+	local p dst=ath12k/WCN7860/hw2.0 pair src mac
+	p=$(find_ci "$ANDROID/image" peach)
+	[ -n "$p" ] || die "no peach/ (Wi-Fi firmware) in modem_$SLOT"
+	log "Wi-Fi firmware -> $dst"
+	for pair in amss20.bin:amss.bin phy_ucode20.elf:m3.bin aux_ucode20.elf:aux_ucode.bin \
+		bd_p11ugl.elf:board.bin regdb.bin:regdb.bin qdss_trace_config_v2.cfg:qdss.cfg; do
+		src=$(find_ci "$p" "${pair%%:*}")
+		[ -n "$src" ] || die "no ${pair%%:*} in modem_$SLOT image/peach"
+		# these names may also come from linux-firmware: always use updates/
+		put 0644 "$src" "$FWDIR/updates/$dst/${pair#*:}"
+	done
+	ok "amss, m3, aux_ucode, board (global), regdb, qdss.cfg (ath12k needs it)"
+	mac=$(stock_mac)
+	if [ -n "$mac" ]; then
+		put_text 0644 /etc/systemd/network/10-myron-wlan.link <<-EOF
+		# WCN7860 Wi-Fi: the firmware reports an all-zero MAC, which breaks
+		# NetworkManager. Use the stock one from persist/wlan/wlan_mac.bin.
+		[Match]
+		Path=platform-1c00000.pcie-pci-0000:01:00.0
+
+		[Link]
+		MACAddressPolicy=none
+		MACAddress=$mac
+		NamePolicy=keep kernel database onboard slot path
+		AlternativeNamesPolicy=database onboard slot path
+		EOF
+		ok "Wi-Fi MAC from persist"
+	else
+		warn "no usable MAC in persist/wlan/wlan_mac.bin: NetworkManager may fail on an all-zero MAC"
+	fi
+	# Debian's default regulatory.db is signed with a key the kernel does not
+	# trust; the upstream one is
+	if have update-alternatives && update-alternatives --list regulatory.db 2>/dev/null |
+		grep -q 'regulatory.db-upstream$'; then
+		update-alternatives --set regulatory.db \
+			"$(update-alternatives --list regulatory.db | grep 'regulatory.db-upstream$')" >/dev/null
+		ok "regulatory.db: upstream (signed with the kernel's key)"
+	fi
+	if [ -n "$REGDOM" ]; then
+		put_text 0644 /etc/modprobe.d/myron-cfg80211.conf <<< "options cfg80211 ieee80211_regdom=$REGDOM"
+		[ -d "/sys/module/cfg80211" ] && [ ! -e "/sys/module/cfg80211/initstate" ] &&
+			warn "cfg80211 is built in: add cfg80211.ieee80211_regdom=$REGDOM to the kernel command line"
+		ok "regulatory country $REGDOM"
+	fi
+}
+
+c_bluetooth() {
+	pkg_install bluez cc
+	android_extract
+	local f n mac
+	log "Bluetooth firmware -> qca/"
+	n=0
+	for f in "$ANDROID"/bt/brh*; do
+		put 0644 "$f" "$FWDIR/updates/qca/$(basename "$f")"
+		n=$((n + 1))
+	done
+	[ $n -gt 0 ] || die "no brh* Bluetooth firmware in bluetooth_$SLOT"
+	[ -f "$FWDIR/updates/qca/brhbtfw20.tlv" ] || die "no brhbtfw20.tlv in bluetooth_$SLOT"
+	ok "$n files"
+	# the controller comes up without an address: Wi-Fi MAC + 1, like stock
+	mac=$(stock_mac)
+	if [ -n "$mac" ]; then
+		mac=$(python3 -I -c 'import sys; v = (int(sys.argv[1].replace(":", ""), 16) + 1) % (1 << 48); print(":".join("%02x" % b for b in v.to_bytes(6, "big")))' "$mac")
+		put_text 0644 /etc/myron/bt-addr <<< "$mac"
+		cc -O2 -Wall -o "$CACHE/bt-set-addr" "$FILES/src/bt-set-addr.c"
+		put 0755 "$CACHE/bt-set-addr" "$LIBEXEC/bt-set-addr"
+		put 0755 "$FILES/libexec/bt-addr" "$LIBEXEC/bt-addr"
+		unit_put "$FILES/systemd/myron-bt-addr.service" myron-bt-addr.service
+		enable_units bluetooth.service myron-bt-addr.service
+		ok "public address = Wi-Fi MAC + 1"
+	else
+		warn "no stock MAC: the Bluetooth controller stays unconfigured (set one with btmgmt public-addr)"
+		enable_units bluetooth.service
+	fi
+}
+
+c_usb() {
+	put 0755 "$FILES/libexec/usb-gadget" "$LIBEXEC/usb-gadget"
+	unit_put "$FILES/systemd/myron-usb-gadget.service" myron-usb-gadget.service
+	put 0644 "$FILES/udev/86-myron-usb-gadget.rules" /etc/udev/rules.d/86-myron-usb-gadget.rules
+	if [ -d /etc/NetworkManager ]; then
+		put 0600 "$FILES/misc/myron-usb0.nmconnection" /etc/NetworkManager/system-connections/myron-usb0.nmconnection
+		put 0644 "$FILES/misc/myron-usb0-local.conf" /etc/NetworkManager/dnsmasq-shared.d/myron-usb0-local.conf
+		ok "NetworkManager shares 172.16.42.1/24 on usb0 (no route, no DNS for the PC)"
+	else
+		warn "no NetworkManager: configure usb0 (172.16.42.1/24) yourself"
+	fi
+	systemctl daemon-reload
+	ok "USB gadget: ACM serial + NCM ethernet when a PC is attached"
+}
+
+# Iris firmware: vpu40_*.mdt/.bNN in the firmware image, or a joined .mbn
+# there or in vendor/odm. The DT asks for it as vpu40_2v.mbn.
+c_video() {
+	pkg_install gst-v4l2 v4l-utils
+	pkg_try ffmpeg
+	android_extract
+	local d=qcom/kaanapali/xiaomi/myron cand=() f pick=
+	for f in "$ANDROID"/image/* "$ANDROID"/vendor/firmware/* "$ANDROID"/odm/firmware/*; do
+		case $(basename "$f" | tr '[:upper:]' '[:lower:]') in
+		*unsigned*) ;;	# test builds, the TrustZone refuses them
+		vpu40*.mdt|vpu40*.mbn) cand+=("$f") ;;
+		esac
+	done
+	[ ${#cand[@]} -gt 0 ] || die "no vpu40_* video firmware in modem_$SLOT, vendor or odm"
+	# the 2-pipe variant is the one for this SoC; take it when there are several
+	for f in "${cand[@]}"; do
+		case $(basename "$f" | tr '[:upper:]' '[:lower:]') in vpu40_2v.*) pick=$f; break ;; esac
+	done
+	if [ -z "$pick" ]; then
+		[ ${#cand[@]} -eq 1 ] || die "several video firmwares and no vpu40_2v: ${cand[*]##*/}"
+		pick=${cand[0]}
+		warn "video firmware is $(basename "$pick"), not vpu40_2v: installed under the DT's name; check dmesg for iris"
+	fi
+	case $pick in
+	*.mdt|*.MDT)
+		"${AP[@]}" squash "$pick" "$CACHE/vpu.mbn" || die "could not join $pick"
+		put_fw "$CACHE/vpu.mbn" "$d/vpu40_2v.mbn"
+		rm -f "$CACHE/vpu.mbn" ;;
+	*) put_fw "$pick" "$d/vpu40_2v.mbn" ;;
+	esac
+	ok "Iris firmware ($(basename "$pick"))"
+	ok "GStreamer picks the V4L2 decoders (v4l2h264dec, v4l2h265dec, v4l2vp9dec) by itself"
+	echo "   mpv: --hwdec=v4l2m2m-copy   ffmpeg: -c:v h264_v4l2m2m / hevc_v4l2m2m"
+}
+
+gpu_hw_ok() {
+	have eglinfo || return 2
+	local r
+	r=$(timeout 20 eglinfo -B -p gbm 2>/dev/null | grep -m1 -i 'renderer' || true)
+	[ -n "$r" ] || return 2
+	case $r in *Adreno*|*FD8*|*freedreno*|*Turnip*) return 0 ;; esac
+	return 1
+}
+
+c_gpu() {
+	pkg_try eglinfo
+	[ "$MESA" = skip ] && { ok "Mesa: skipped (--mesa skip)"; return 0; }
+	local rc=0
+	gpu_hw_ok || rc=$?
+	if [ "$MESA" = auto ] && [ $rc -eq 0 ]; then
+		ok "the distribution's Mesa drives the Adreno 840"
+		return 0
+	fi
+	[ -e /dev/dri/renderD128 ] || warn "no /dev/dri/renderD128 (GPU not up?): building Mesa anyway"
+	[ $rc -eq 2 ] && [ "$MESA" = auto ] && warn "cannot probe the GPU (no eglinfo output): building Mesa"
+	build_mesa
+}
+
+build_mesa() {
+	pkg_install cc pkgconf meson git mesa-dev
+	local pfx=/usr/local/lib/myron-mesa
+	if ! built mesa "$MESA_REV" || [ ! -e "$pfx/libgbm.so.1" ]; then
+		log "building Mesa $MESA_REV (freedreno + turnip) - this takes a while"
+		fetch_git mesa "$MESA_URL" "$MESA_REV"
+		meson setup "$SRC/mesa/_b" "$SRC/mesa" --prefix=/usr/local --libdir=lib/myron-mesa \
+			--buildtype=release -Db_ndebug=true \
+			-Dgallium-drivers=freedreno,zink -Dvulkan-drivers=freedreno \
+			-Dplatforms=wayland,x11 -Dglvnd=enabled -Degl=enabled -Dgbm=enabled \
+			-Dgles1=enabled -Dgles2=enabled -Dopengl=true -Dfreedreno-kmds=msm \
+			-Dllvm=disabled -Dvideo-codecs= -Dgallium-va=disabled -Dvulkan-layers= \
+			-Dtools= -Dbuild-tests=false >/dev/null
+		meson compile -C "$SRC/mesa/_b" -j "$JOBS"
+		meson install -C "$SRC/mesa/_b" >/dev/null
+		mark_built mesa "$MESA_REV"
+	fi
+	# ahead of the system libraries; gles1 must stay on (GTK3 asks for
+	# configs without EGL_RENDERABLE_TYPE)
+	put_text 0644 /etc/ld.so.conf.d/00-myron-mesa.conf <<-EOF
+	# myron-setup: Mesa that knows the Adreno 840 (delete to use the system Mesa)
+	$pfx
+	EOF
+	ldconfig
+	ok "Mesa in $pfx (takes over from the system's after a reboot)"
+}
+
+# --------------------------------------------------------------------------
+# check
+
+names() { local p; for p in "$@"; do printf '%s ' "${p##*/}"; done; }
+
+check() {
+	local d=/lib/firmware/qcom/kaanapali/xiaomi/myron f s
+	log "firmware"
+	for f in adsp.mbn modem.mbn ipa_fws.mbn gen80200_zap.mbn tfa98xx.cnt voice.bin; do
+		if [ -e "$d/$f" ] || [ -e "/lib/firmware/updates/qcom/kaanapali/xiaomi/myron/$f" ]; then ok "$f"
+		else echo "   missing $f"; fi
+	done
+	log "remote processors"
+	for f in /sys/class/remoteproc/remoteproc*; do
+		echo "   $(cat "$f/name" 2>/dev/null): $(cat "$f/state" 2>/dev/null)"
+	done
+	log "services"
+	for s in myron-rmtfs myron-tqftpserv ModemManager myron-sensors myron-sensors-settle \
+		iio-sensor-proxy myron-adsprpcd-audiopd myron-call-audio bluetooth myron-bt-addr; do
+		printf '   %-26s %-9s %s\n' "$s" "$(systemctl is-enabled "$s" 2>/dev/null || true)" \
+			"$(systemctl is-active "$s" 2>/dev/null || true)"
+	done
+	log "devices"
+	echo "   sound: $(grep -h . /proc/asound/cards 2>/dev/null | head -1 || echo none)"
+	echo "   fastrpc: $(names /dev/fastrpc-*)"
+	echo "   modem: $( (mmcli -L 2>/dev/null || true) | grep -c Modem) found by ModemManager"
+	echo "   wlan: $(names /sys/class/ieee80211/*)"
+	echo "   bluetooth: $(names /sys/class/bluetooth/*)"
+	echo "   gpu: $( (gpu_hw_ok && echo "hardware rendering") || echo "no hardware rendering (or no eglinfo)")"
+	echo "   video: $(for f in /sys/class/video4linux/video*; do printf '%s ' "$(cat "$f/name" 2>/dev/null)"; done)"
+	echo "   gstreamer: $( (gst-inspect-1.0 v4l2h264dec >/dev/null 2>&1 && echo "v4l2h264dec available") || echo "no V4L2 H.264 decoder element")"
+	echo "   vibrator: $(grep -l qcom-spmi-haptics /sys/class/input/*/name 2>/dev/null | head -1 | sed 's|/name||' || echo none)"
+}
+
+# --------------------------------------------------------------------------
+# main
+
+# sourced (for tests): only define the functions
+(return 0 2>/dev/null) && return 0
+
+usage() { sed -n '4,/^set -E/p' "$0" | grep '^#' | sed 's/^# \{0,1\}//'; exit "${1:-0}"; }
+
+CMD=install ONLY='' SKIP='' NO_PACKAGES=0 REGDOM='' MESA=auto YES=0 RELOAD=''
+while [ $# -gt 0 ]; do
+	case $1 in
+	install|check|list|deps) CMD=$1 ;;
+	--only) ONLY=${2:?}; shift ;;
+	--skip) SKIP=${2:?}; shift ;;
+	--slot) SLOT=${2:?}; [[ $SLOT =~ ^[ab]$ ]] || die "--slot takes a or b"; shift ;;
+	--regdom) REGDOM=${2:?}; [[ $REGDOM =~ ^[A-Z]{2}$ ]] || die "--regdom takes a country code like TR"; shift ;;
+	--no-packages) NO_PACKAGES=1 ;;
+	--mesa) MESA=${2:?}; [[ $MESA =~ ^(auto|build|skip)$ ]] || die "--mesa takes auto, build or skip"; shift ;;
+	-y|--yes) YES=1 ;;
+	-h|--help) usage ;;
+	*) echo "unknown argument: $1" >&2; usage 2 ;;
+	esac
+	shift
+done
+
+if [ "$CMD" = list ]; then
+	for c in "${COMPONENTS[@]}"; do printf '  %-13s %s\n' "$c" "${DESC[$c]}"; done
+	exit 0
+fi
+
+SELECTED=()
+for c in "${COMPONENTS[@]}"; do
+	if [ -n "$ONLY" ] && ! [[ ",$ONLY," == *",$c,"* ]]; then continue; fi
+	if [[ ",$SKIP," == *",$c,"* ]]; then continue; fi
+	SELECTED+=("$c")
+done
+for c in ${ONLY//,/ } ${SKIP//,/ }; do
+	[ -n "${DESC[$c]+x}" ] || die "unknown component: $c (see: $0 list)"
+done
+
+detect_pm
+if [ "$CMD" = deps ]; then
+	echo "packages for $PM:"
+	[ "$PM" = none ] && PM=apt && echo "(no supported package manager; Debian names shown)"
+	pkg_names python3 python3-gi curl git ca xz erofs alsa-utils alsa-ucm modemmanager gst-v4l2 v4l-utils \
+		iio-sensor-proxy bluez regdb cc pkgconf meson autotools udev-dev lzma-dev zstd-dev \
+		yaml-dev bsd-dev glib-dev gudev-dev systemd-dev dbus-dev polkit-dev qmi-dev mbim-dev \
+		qrtr-glib-dev gettext protobuf-c | sort -u | tr '\n' ' '
+	echo
+	exit 0
+fi
+
+[ "$(id -u)" = 0 ] || die "run as root"
+[ "$(uname -m)" = aarch64 ] || die "this is not an arm64 system"
+[ -d /run/systemd/system ] || die "systemd is not running (only systemd distributions are supported)"
+tr '\0' '\n' < /proc/device-tree/compatible 2>/dev/null | grep -qx 'xiaomi,myron' ||
+	die "this is not a Xiaomi POCO F8 Ultra (myron) running the myron kernel"
+
+if [ "$CMD" = check ]; then check; exit 0; fi
+
+FWDIR=$(readlink -f /lib/firmware)
+mkdir -p "$STATE" "$CACHE" "$SRC" "$LIBEXEC"
+touch "$STATE/files"
+
+echo "${B}myron-setup $VERSION${N}: ${SELECTED[*]}"
+echo "  package manager: $PM$([ "$NO_PACKAGES" = 1 ] && echo " (not used)")"
+echo "  Android partitions are only read; the root file system is changed."
+if [ "$YES" != 1 ]; then
+	[ -t 0 ] || die "not interactive: pass --yes"
+	read -r -p "Continue? [y/N] " a
+	[[ $a =~ ^[yY] ]] || exit 1
+fi
+
+exec > >(tee -a "$LOG") 2>&1
+echo "---- $(date -Is) myron-setup $VERSION ${SELECTED[*]}" >> "$LOG"
+trap 'on_error $LINENO "$BASH_COMMAND"' ERR
+trap cleanup EXIT
+
+[ "$PM" = none ] && [ "$NO_PACKAGES" = 0 ] && die "no supported package manager: use --no-packages (see: $0 deps)"
+pkg_install python3 curl git ca xz erofs
+need_cmds python3 curl git fsck.erofs blkid findmnt mount umount od install cmp
+avail=$(df --output=avail -k "$CACHE" | tail -1)
+[ "$avail" -gt $((6 * 1024 * 1024)) ] || die "need 6 GB free in $CACHE"
+
+for c in "${SELECTED[@]}"; do
+	case $c in usb|haptics|modemmanager|gpu) ;; *) android_slot; break ;; esac
+done
+
+for c in "${SELECTED[@]}"; do
+	"c_$c"
+done
+[ -n "$RELOAD" ] && systemctl daemon-reload
+udevadm control --reload || true
+
+echo
+log "done"
+if [ ${#WARNINGS[@]} -gt 0 ]; then
+	echo "warnings:"
+	printf '  - %s\n' "${WARNINGS[@]}"
+fi
+echo "Reboot the phone now. Then: $0 check"
+echo "Installed files are listed in $STATE/files; the log is $LOG."

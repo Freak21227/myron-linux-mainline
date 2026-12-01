@@ -1,0 +1,33 @@
+From 911c65e62f067ee3522421d996bb405bf65e6721 Mon Sep 17 00:00:00 2001
+From: Freak21227 <myron@localhost>
+Date: Sun, 29 Nov 2026 19:18:09 +0300
+Subject: [PATCH 02/12] turnip: A8XX preamble sets the VS and PS
+ shader-processor hysteresis the proprietary driver uses (Vauzi-17/710)
+
+From DroidDeck Drivers (github.com/Droid-Deck/Drivers) patches/scripts/a8xx_sp_hysteresis.py
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/freedreno/vulkan/tu_cmd_buffer.cc | 5 ++++-
+ 1 file changed, 4 insertions(+), 1 deletion(-)
+
+diff --git a/src/freedreno/vulkan/tu_cmd_buffer.cc b/src/freedreno/vulkan/tu_cmd_buffer.cc
+index 905ca4de..1057e976 100644
+--- a/src/freedreno/vulkan/tu_cmd_buffer.cc
++++ b/src/freedreno/vulkan/tu_cmd_buffer.cc
+@@ -2332,8 +2332,11 @@ tu6_init_static_regs(struct tu_device *dev, struct tu_cs *cs)
+    tu_cs_emit_write_reg(cs, REG_A6XX_VFD_RENDER_MODE, 0x00000000);
+ 
+    tu_cs_emit_regs(cs, A6XX_RB_ALPHA_TEST_CNTL()); /* always disable alpha test */
+-   if (CHIP >= A8XX)
++   if (CHIP >= A8XX) {
+       tu_cs_emit_regs(cs, SP_ALPHA_TEST_CNTL(CHIP));
++      tu_cs_emit_regs(cs, SP_PS_HYSTERESIS(CHIP, .dword = 0x00000c00));
++      tu_cs_emit_regs(cs, SP_VS_HYSTERESIS(CHIP, .dword = 0x00000400));
++   }
+ 
+    tu_cs_emit_regs(cs, A6XX_TPL1_GFX_BORDER_COLOR_BASE(.qword = dev->global_bo->iova + gb_offset(bcolor_builtin)));
+    tu_cs_emit_regs(cs, A6XX_TPL1_CS_BORDER_COLOR_BASE(.qword = dev->global_bo->iova + gb_offset(bcolor_builtin)));
+-- 
+2.53.0
+
