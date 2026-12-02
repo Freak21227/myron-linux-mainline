@@ -14,6 +14,7 @@ Android stays installed: press Volume Up after the boot logo to go UEFI -> GRUB 
 | Path | What |
 |---|---|
 | `kernel/` | Linux 7.4-rc4 + myron patches (submodule, branch `myron/dp`) |
+| `docs/GUIDE.md` | the full installation guide |
 | `kernel-build/` | optimized clang build (ThinLTO, AutoFDO, Propeller) |
 | `tools/deploy-kernel.sh` | install a built kernel on the running phone over ssh |
 | `userdata-shrink/` | shrink Android userdata (F2FS) and create the `esp` + `linux` partitions from TWRP |
@@ -24,6 +25,8 @@ Android stays installed: press Volume Up after the boot logo to go UEFI -> GRUB 
 | `turnip/` | Mesa Turnip patches for the Adreno 840 + build script |
 
 ## Install, in short
+
+Full step-by-step guide: **[docs/GUIDE.md](docs/GUIDE.md)**.
 
 1. Unlock the bootloader, flash TWRP, back up everything.
 2. `userdata-shrink/`: `partition.py plan/apply/verify`, then `esp_linux.py plan/apply/format`.

@@ -42,12 +42,18 @@ USB-C come up before `/` is mounted. After the step above, copy them into a
 folder and rebuild the initramfs:
 
 ```sh
-mkdir -p fw/qcom/kaanapali/xiaomi/myron
-cp /lib/firmware/qcom/gen80200_{sqe.fw,gmu.bin,aqe.fw} fw/qcom/
-cp /lib/firmware/qcom/kaanapali/xiaomi/myron/{gen80200_zap.mbn,adsp.mbn,adsp_dtb.mbn} \
-   fw/qcom/kaanapali/xiaomi/myron/
-python3 -I ../dualboot/esp/mkinitramfs.py --busybox busybox --firmware fw -o initramfs.img
+# myron-setup puts a file under /lib/firmware/updates/ when the
+# distribution already ships one with the same name: prefer that copy
+for f in qcom/gen80200_sqe.fw qcom/gen80200_gmu.bin qcom/gen80200_aqe.fw \
+         qcom/kaanapali/xiaomi/myron/gen80200_zap.mbn \
+         qcom/kaanapali/xiaomi/myron/adsp.mbn qcom/kaanapali/xiaomi/myron/adsp_dtb.mbn; do
+	src=/lib/firmware/updates/$f; [ -e "$src" ] || src=/lib/firmware/$f
+	install -D -m644 "$src" "fw/$f"
+done
+python3 -I ../dualboot/esp/mkinitramfs.py --busybox /bin/busybox --firmware fw -o initramfs.img
 ```
+
+`/bin/busybox` must be a **static** build (Debian: `apt install busybox-static`).
 
 The very first boot needs an initramfs with these files before myron-setup
 has run. [`../docs/GUIDE.md`](../docs/GUIDE.md#6-build-the-initramfs) shows how
