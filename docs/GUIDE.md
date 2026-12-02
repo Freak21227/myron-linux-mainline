@@ -336,6 +336,36 @@ with the **new** stock boot image of the now active slot. Firmware
 changed by the update is picked up by running `myron-setup` again (and
 rebuilding the initramfs if the GPU/ADSP files changed).
 
+## 11. Removing Linux (back to stock)
+
+1. **Save what you want to keep** from Linux (home directory, `/var/lib/rmtfs`
+   is not needed) and Android (Format Data in step 4 erases it).
+2. **Dual boot off:** flash the stock boot image back to the slot you
+   patched (it was saved in step 3):
+   ```sh
+   fastboot flash boot_$slot stock-boot.img
+   ```
+   After an OTA the boot image is already stock; skip this.
+3. **Partitions:** in TWRP (data decrypted, `esp` and `linux` not mounted),
+   from the PC:
+   ```sh
+   cd userdata-shrink
+   python3 -I restore_userdata.py plan  --output undo-plan  --original <step 2 apply folder>
+   python3 -I restore_userdata.py apply --output undo-apply --original <step 2 apply folder>
+   ```
+   It deletes `esp` and `linux` and grows `userdata` back over them (GPT only,
+   current slot bits kept). Details: [userdata-shrink/README.md](../userdata-shrink/README.md#undo-back-to-one-userdata-stock-layout).
+   Do **not** `dd` the saved `gpt-*.before` files back: they would also restore
+   old A/B slot bits.
+4. **Reboot into TWRP, Wipe > Format Data**, type `yes`. This recreates the
+   F2FS over the whole userdata (it stays shrunk otherwise) and erases
+   Android's data.
+5. Reboot to Android. TWRP stays in the recovery partition; that is fine
+   for an unlocked phone. **Relock the bootloader only after flashing a
+   complete stock fastboot ROM** (Xiaomi's `flash_all` script, which also
+   restores recovery): relocking while any partition is modified bricks the
+   phone.
+
 ## Troubleshooting
 
 | Symptom | Cause / fix |

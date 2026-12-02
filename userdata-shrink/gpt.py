@@ -194,6 +194,68 @@ class GPT:
         require(keep(new) == keep(self) and new.backup_lba == self.backup_lba, 'unrelated GPT entry changed')
         return bytes(primary), bytes(backup), layout
 
+    def merge(self, into, names, end=None):
+        """Remove the partitions `names` that directly follow `into` and grow `into` over them.
+
+        Undoes split() + replace(): `into` (userdata) keeps its slot, start, GUID, type and
+        flags; its end becomes `end` (default: the end of the last removed partition). Only
+        that end LBA, the removed entries (zeroed) and the header CRCs change.
+        Returns (primary, backup, layout).
+        """
+        targets = [e for e in self.entries if e['name'] == into]
+        require(len(targets) == 1, f'expected exactly one {into!r} partition')
+        target = targets[0]
+        require(names, 'nothing to remove')
+        removed = []
+        for n in names:
+            found = [e for e in self.entries if e['name'] == n]
+            require(len(found) == 1, f'expected exactly one {n!r} partition')
+            removed.append(found[0])
+        require(len({e['index'] for e in removed}) == len(removed), 'duplicate partitions to remove')
+        last = max(e['end'] for e in removed)
+        new_end = last if end is None else end
+        require(last <= new_end <= self.h['last'], 'new end outside the removed range / usable area')
+        require(all(e['start'] > target['end'] for e in removed), 'partitions to remove must follow ' + into)
+        # nothing else may live between userdata and the new end
+        span = [e for e in self.entries if e['end'] >= target['start'] and e['start'] <= new_end]
+        require(sorted(e['index'] for e in span) == sorted([target['index'], *(e['index'] for e in removed)]),
+                'other partitions lie inside the range to merge')
+
+        table = bytearray(self.table)
+        t = (target['index'] - 1) * 128
+        struct.pack_into('<Q', table, t + 40, new_end)
+        for e in removed:
+            table[(e['index'] - 1) * 128:e['index'] * 128] = bytes(128)
+        primary, backup = bytearray(self.primary), bytearray(self.backup)
+        primary[2 * self.sector:2 * self.sector + len(table)] = table
+        backup[:len(table)] = table
+        for region, offset in ((primary, self.sector), (backup, len(backup) - self.sector)):
+            struct.pack_into('<I', region, offset + 88, zlib.crc32(table))
+            struct.pack_into('<I', region, offset + 16, 0)
+            struct.pack_into('<I', region, offset + 16, zlib.crc32(region[offset:offset + 92]))
+        new = GPT(bytes(primary), bytes(backup), self.sector, self.total)
+
+        s = self.sector
+        changed = ((t + 40, t + 48), *(((e['index'] - 1) * 128, e['index'] * 128) for e in removed))
+        only_changed(self.table, new.table, changed)
+        only_changed(self.primary, new.primary,
+                     ((s + 16, s + 20), (s + 88, s + 92), *((2 * s + a, 2 * s + b) for a, b in changed)))
+        tail = len(backup) - s
+        only_changed(self.backup, new.backup, ((tail + 16, tail + 20), (tail + 88, tail + 92), *changed))
+        gone = {e['index'] for e in removed}
+        keep = lambda g: sorted((e['index'], e['name'], e['start'], e['end'], e['guid'], e['flags'])
+                                for e in g.entries if e['index'] not in gone and e['index'] != target['index'])
+        require(keep(new) == keep(self) and new.backup_lba == self.backup_lba, 'unrelated GPT entry changed')
+        grown = next(e for e in new.entries if e['index'] == target['index'])
+        require((grown['start'], grown['guid'], grown['flags']) == (target['start'], target['guid'], target['flags']),
+                f'{into} identity changed')
+        return bytes(primary), bytes(backup), dict(
+            index=target['index'], name=into, start=target['start'], old_end=target['end'], new_end=new_end,
+            old_bytes=(target['end'] - target['start'] + 1) * self.sector,
+            new_bytes=(new_end - target['start'] + 1) * self.sector,
+            removed=[dict(index=e['index'], name=e['name'], start=e['start'], end=e['end'],
+                          bytes=(e['end'] - e['start'] + 1) * self.sector) for e in removed])
+
     def split(self, requested, userdata_index):
         require(requested > 0 and requested % MIB == 0, 'size must use whole MiB')
         require(not any(e['name'].lower() == 'unixnu' for e in self.entries), 'unixnu already exists; no resize performed')
