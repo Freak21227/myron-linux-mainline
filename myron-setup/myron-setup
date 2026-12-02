@@ -19,6 +19,8 @@
 #   --slot a|b     Android slot to take the firmware from (default: active)
 #   --regdom CC    Wi-Fi regulatory country, e.g. TR (cfg80211 module option)
 #   --no-packages  do not install distribution packages
+#   --dp-audio     topology with DisplayPort audio (experimental, untested;
+#                  needs a kernel with the DP audio link, branch myron/dp-audio)
 #   --mesa auto|build|skip   GPU userspace: build Mesa only if the
 #                  distribution's does not drive the Adreno 840 (default auto)
 #   -y, --yes      do not ask for confirmation
@@ -753,7 +755,16 @@ c_audio() {
 	log "audio: amplifier tuning, topology, UCM"
 	f=$(vendor_file odm/firmware/tfa98xx.cnt vendor/firmware/tfa98xx.cnt) || die "no tfa98xx.cnt in odm or vendor"
 	put_fw "$f" qcom/kaanapali/xiaomi/myron/tfa98xx.cnt
-	put_fw "$FILES/topology/Xiaomi-Myron-tplg.bin" qcom/kaanapali/Xiaomi-Myron-tplg.bin
+	# the kernel loads <model>-tplg.bin; the DisplayPort variant adds
+	# MultiMedia6 -> DISPLAY_PORT_RX_0 (needs the DP audio DT link; untested)
+	if [ "$DP_AUDIO" = 1 ]; then
+		put_fw "$FILES/topology/Xiaomi-Myron-dp-tplg.bin" qcom/kaanapali/Xiaomi-Myron-tplg.bin
+		ok "topology with DisplayPort audio (experimental)"
+	else
+		put_fw "$FILES/topology/Xiaomi-Myron-tplg.bin" qcom/kaanapali/Xiaomi-Myron-tplg.bin
+	fi
+	put_fw "$FILES/topology/Xiaomi-Myron-tplg.bin" qcom/kaanapali/Xiaomi-Myron-speakers-tplg.bin
+	put_fw "$FILES/topology/Xiaomi-Myron-dp-tplg.bin" qcom/kaanapali/Xiaomi-Myron-dp-tplg.bin
 	while IFS= read -r -d '' f; do
 		put 0644 "$f" "/usr/share/alsa/ucm2/${f#"$FILES"/usr/share/alsa/ucm2/}"
 	done < <(find "$FILES/usr/share/alsa/ucm2" -type f -print0)
@@ -1136,7 +1147,7 @@ check() {
 
 usage() { sed -n '4,/^set -E/p' "$0" | grep '^#' | sed 's/^# \{0,1\}//'; exit "${1:-0}"; }
 
-CMD=install ONLY='' SKIP='' NO_PACKAGES=0 REGDOM='' MESA=auto YES=0 RELOAD=''
+CMD=install ONLY='' SKIP='' NO_PACKAGES=0 REGDOM='' MESA=auto YES=0 RELOAD='' DP_AUDIO=0
 while [ $# -gt 0 ]; do
 	case $1 in
 	install|check|list|deps) CMD=$1 ;;
@@ -1145,6 +1156,7 @@ while [ $# -gt 0 ]; do
 	--slot) SLOT=${2:?}; [[ $SLOT =~ ^[ab]$ ]] || die "--slot takes a or b"; shift ;;
 	--regdom) REGDOM=${2:?}; [[ $REGDOM =~ ^[A-Z]{2}$ ]] || die "--regdom takes a country code like TR"; shift ;;
 	--no-packages) NO_PACKAGES=1 ;;
+	--dp-audio) DP_AUDIO=1 ;;
 	--mesa) MESA=${2:?}; [[ $MESA =~ ^(auto|build|skip)$ ]] || die "--mesa takes auto, build or skip"; shift ;;
 	-y|--yes) YES=1 ;;
 	-h|--help) usage ;;

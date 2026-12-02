@@ -79,15 +79,20 @@ setup: Debian testing + GNOME Shell Mobile. Details and history:
 
 - Suspend (s2idle) with Wi-Fi, Bluetooth, modem and sensor wake-up: test it
   once with `sudo myron-suspend-test` before relying on it.
+- Flash LED (rear camera flash/torch): enabled in the kernel with the stock
+  currents (`/sys/class/leds/*:flash-*`), never switched on yet. See
+  [docs/EXPERIMENTAL.md](docs/EXPERIMENTAL.md).
+- DisplayPort audio: kernel link on branch `myron/dp-audio`, topology and UCM
+  ready, opt-in with `myron-setup --dp-audio`. See
+  [docs/EXPERIMENTAL.md](docs/EXPERIMENTAL.md).
 - USB 3 data speed.
 - A complete `myron-setup` run on a fresh install (every part was checked
   separately).
 
 ### Not working / not done
 
-- DisplayPort audio
 - Back speaker (third amplifier)
-- Cameras and flash LED
+- Cameras
 - Fingerprint reader, NFC (not investigated)
 - Modem crash recovery: a modem restart freezes the phone, so recovery is
   disabled; if the modem crashes, reboot
