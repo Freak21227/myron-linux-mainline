@@ -1,0 +1,56 @@
+# myron-linux @REL@
+
+Mainline Linux for the Xiaomi POCO F8 Ultra (myron, Snapdragon SM8850 "Kaanapali").
+Kernel: Linux 7.4-rc4 + the myron patches, branch `myron/all` at `@KCOMMIT@`,
+built with clang 23 (ThinLTO). Tools and guide: myron-linux-mainline `@UCOMMIT@`.
+
+**Android stays installed.** Hold Volume Up after the boot logo for UEFI → GRUB → Linux.
+Follow `docs/GUIDE.md` in the repository snapshot; the UFS holds Android's critical
+partitions, so resolve partitions by name and keep backups.
+
+## Files
+
+| File | What |
+|---|---|
+| `myron-esp-@REL@.zip` | the whole ESP: unzip to the FAT32 partition labelled `ESP` (GRUB 2.12, `grub.cfg`, kernel, DTB, initramfs, `Boot/version.cfg`) |
+| `myron-@REL@-twrp.zip` | kernel update from TWRP: `unzip`, `sh install.sh` (backups as `*.pre-update`, `sh rollback.sh` undoes it, adds `mem_sleep_default=s2idle`) |
+| `vmlinuz.efi`, `kaanapali-xiaomi-myron.dtb` | kernel (EFI zboot) and device tree, for `ESP:/Boot/` |
+| `modules-@REL@.tar.gz` | modules: `tar -C <root> -xzf ...` (unpacks to `usr/lib/modules/@REL@`) |
+| `initramfs-nofw.img` | busybox initramfs **without firmware** (see below) |
+| `config` | kernel configuration |
+| `myron-linux-mainline-@UCOMMIT@.tar.gz` | the repository: guide, `myron-setup`, dual boot tools, TWRP tools, Turnip patches |
+| `SHA256SUMS` | `sha256sum -c SHA256SUMS` |
+
+## Firmware is not included
+
+The Qualcomm/Xiaomi firmware may not be redistributed; every phone already has it in
+its Android partitions. After the first boot run `myron-setup` (in the repository
+snapshot) as root: it reads the firmware from Android read-only and installs it.
+
+The ADSP and GPU firmware must also be in the **initramfs** (they load before the root
+file system). `initramfs-nofw.img` has not been booted as is: expect the ADSP (audio,
+sensors, USB-C, battery) and the GPU to fail until you rebuild it with the firmware,
+on the phone after `myron-setup` or on a PC:
+
+```sh
+python3 -I dualboot/esp/mkinitramfs.py --busybox busybox-static \
+    --firmware <dir with qcom/...> -o initramfs.img     # see firmware/README.md
+```
+
+## Status
+
+Works (tested): display 120 Hz, touch, GPU (freedreno/Turnip), Wi-Fi, Bluetooth,
+modem with mobile data and calls, speakers, 3 microphones, haptics, USB-C dual role,
+battery/charging, Iris video decode/encode, DisplayPort up to 4K 60 Hz, accelerometer.
+
+New in this kernel, **not tested yet**: s2idle suspend with Wi-Fi/Bluetooth/modem/sensor
+wake. Run `sudo myron-suspend-test` once (installed by `myron-setup`).
+
+Not done: DP audio, back speaker, light/proximity sensors, modem crash recovery,
+cameras, flash LED. Details: `docs/STATUS.md`.
+
+## Licenses
+
+Kernel: GPL-2.0 (source: branch `myron/all`). GRUB 2.12: GPL-3.0-or-later
+(https://ftp.gnu.org/gnu/grub/grub-2.12.tar.xz). BusyBox: GPL-2.0 (Debian
+busybox-static). No proprietary firmware in any file.

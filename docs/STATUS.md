@@ -40,16 +40,20 @@ sensors (accelerometer/rotation).
 
 ## Publishing
 
-Nothing is pushed yet. `.gitmodules` points at
-`https://github.com/Xlie-Electronic-Customs/linux`, branch `myron/all`.
-Before publishing this repo:
+Nothing is pushed yet. To publish under your own GitHub account:
 
-```sh
-cd ~/linux && git push <remote> myron/all          # the kernel branch first
-cd ~/myron-linux-mainline && git remote add origin <url> && git push -u origin main
-```
+1. Push the kernel branch to your fork of Linux:
+   `cd ~/linux && git remote add mine https://github.com/<you>/linux && git push mine myron/all`
+   (`~/linux` is a shallow clone: if the push is refused for missing history,
+   `git fetch --unshallow origin` first, or push from `myron-all.bundle`).
+2. Point the submodule at it: in `.gitmodules` set
+   `url = https://github.com/<you>/linux`, then `git submodule sync` and commit.
+3. Create the repository on GitHub and push this one:
+   `git remote add origin https://github.com/<you>/myron-linux-mainline && git push -u origin main`
+4. Release (optional, as a draft):
+   `tools/release/publish-release.sh tools/release/out/<release> <you>/myron-linux-mainline <tag>`
+   The release files contain binaries under the GPL: publish them only after
+   step 1, so the kernel source they were built from is public.
 
-`~/linux` is a shallow clone: if the push is refused for missing history,
-push from the bundle (`git clone myron-all.bundle`) or unshallow first
-(`git fetch --unshallow`). No firmware blobs are in any repo (only
+No firmware blobs are in any repo or release file (only
 `firmware/MANIFEST.sha256`); keep it that way, they are not redistributable.
