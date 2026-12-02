@@ -1,5 +1,44 @@
 # myron Linux mainline
 
+> [!CAUTION]
+> **Read this before you touch your phone.** This is an experimental hobby port, not a
+> finished product. You use it **entirely at your own risk**; the authors take **no
+> responsibility** for bricked phones, lost data, lost IMEI/network, damaged hardware,
+> voided warranty or anything else that happens.
+
+> [!WARNING]
+> **Data loss and bricking.**
+> - Installing needs an unlocked bootloader (unlocking **wipes the phone**) and
+>   **repartitions the internal UFS**: userdata is shrunk and two partitions are added.
+>   The UFS also holds Android's critical partitions (`persist`, `modemst1/2`, `fsg`,
+>   `fsc`, boot chain). Writing to the wrong one can lose the IMEI, Wi-Fi/Bluetooth
+>   calibration, or make the phone unbootable.
+> - **Back up everything first**, including those partitions (guide step 1), and keep
+>   the backups off the phone. Undoing the install needs "Format Data", which erases
+>   Android's data.
+> - An Android OTA removes the dual boot; a careless restore of old partition tables
+>   can break A/B booting.
+
+> [!WARNING]
+> **AI-assisted work.** Large parts of this project (kernel patches, scripts, tools and
+> documentation) were written with the help of an AI coding assistant (Claude, Anthropic)
+> and reviewed and tested by a human on **one** phone. It can contain mistakes that
+> nobody has noticed yet. Read scripts before you run them, especially anything that
+> writes to partitions.
+
+> [!IMPORTANT]
+> - **Do not rely on it for emergency calls.** Calls work, but the modem stack is not
+>   certified; a modem crash needs a reboot.
+> - **Charging and thermal management are not stock.** Charging is slow and uses
+>   different limits; do not leave the phone charging unattended in hot places.
+> - **Tested on one device only:** POCO F8 Ultra (myron), HyperOS firmware OS4.0.1.0
+>   (EEA). Other firmware versions or regions may behave differently.
+> - Suspend and several tools are **untested** (see Status below).
+> - Banking apps and other integrity checks in Android may stop working once the
+>   bootloader is unlocked.
+> - Not affiliated with Xiaomi, Qualcomm or any other company. No firmware is
+>   distributed here: it is read from your own phone.
+
 Mainline Linux on the Xiaomi POCO F8 Ultra (myron, Snapdragon SM8850 "Kaanapali").
 Android stays installed: press Volume Up after the boot logo to go UEFI -> GRUB -> Linux.
 

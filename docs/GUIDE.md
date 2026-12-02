@@ -21,6 +21,10 @@ everything except mounting ext4 over USB), a USB-C cable and `adb`/`fastboot`.
 
 ## 0. Read this first
 
+First read the warnings at the top of the [README](../README.md): you do all of
+this at your own risk, the project was written with AI assistance, and the steps
+below can erase data or brick the phone if done wrong.
+
 - **The UFS holds everything**, including partitions that cannot be
   rebuilt (`persist`, `modemst1/2`, `fsg`, `fsc`, calibration). A write to
   the wrong partition can make the phone lose its IMEI or Wi-Fi/BT
