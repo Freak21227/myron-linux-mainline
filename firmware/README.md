@@ -14,7 +14,7 @@ partitions.
 | `qcom/kaanapali/xiaomi/myron/adsp.mbn`, `adsp_dtb.mbn` | ADSP: audio, sensors, USB-C/battery (pmic_glink) | `modem_X` (joined from `.mdt` + `.bNN`) |
 | `qcom/kaanapali/xiaomi/myron/modem.mbn`, `modem_dtb.mbn`, `modem_pr/`, `modem_oem/` | modem | `modem_X` (`image/`) |
 | `qcom/kaanapali/xiaomi/myron/ipa_fws.mbn` | IPA (mobile data) | `modem_X` |
-| `qcom/kaanapali/xiaomi/myron/soccp.mbn` | SoCCP (when present) | `modem_X` |
+| `qcom/kaanapali/xiaomi/myron/soccp.mbn`, `soccp_dtb.mbn` | SoCCP (only needed to restart it) | `soccp_X` (`image/`, ready `.mbn`) |
 | `qcom/kaanapali/xiaomi/myron/vpu40_2v.mbn` | Iris video codec | `modem_X` / `odm_X` |
 | `qcom/kaanapali/xiaomi/myron/tfa98xx.cnt` | speaker amplifiers (TFA9865) | `odm_X` |
 | `qcom/kaanapali/xiaomi/myron/*.jsn` | remoteproc service lists | `dsp_X` / `modem_X` |

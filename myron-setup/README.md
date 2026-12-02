@@ -44,7 +44,7 @@ rebuilt when their pinned revision changes, and the modem's EFS copies in
 - the myron kernel and the ESP boot chain (the ESP initramfs already holds
   the ADSP and GPU firmware, which load before the root file system)
 - Android still installed: all firmware and calibration comes from the
-  phone's own partitions (`modem_X`, `bluetooth_X`, `dsp_X`, `persist`,
+  phone's own partitions (`modem_X`, `bluetooth_X`, `soccp_X`, `dsp_X`, `persist`,
   `modemst1/2`, `fsc`, `fsg`, and `vendor_X`/`odm_X` inside `super`)
 - internet access (sources are fetched at pinned commits; the fastrpc
   tarball is checked against its SHA-256)

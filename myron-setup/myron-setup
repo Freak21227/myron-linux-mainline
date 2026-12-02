@@ -423,10 +423,11 @@ android_slot() {
 
 # Copy what is needed from the Android partitions into $ANDROID (once).
 android_extract() {
-	[ -f "$ANDROID/.done-$SLOT" ] && return 0
+	# bump the marker when this function starts reading more
+	[ -f "$ANDROID/.done2-$SLOT" ] && return 0
 	log "reading the Android partitions (slot $SLOT, read only)"
 	rm -rf "$ANDROID"
-	mkdir -p "$ANDROID"/{image,bt,dsp,persist,vendor,odm}
+	mkdir -p "$ANDROID"/{image,bt,dsp,persist,vendor,odm,soccp}
 	local m img f
 
 	# modem_X: the firmware image partition (FAT)
@@ -441,6 +442,17 @@ android_extract() {
 	[ -n "$img" ] || die "bluetooth_$SLOT has no image/ directory"
 	for f in "$img"/brh*; do cp --no-preserve=mode,ownership "$f" "$ANDROID/bt/"; done
 	ok "bluetooth_$SLOT image/brh*"
+
+	# soccp_X: the SoCCP firmware as ready .mbn files (FAT); optional, the boot
+	# firmware starts the SoCCP and Linux only needs it to restart it
+	if [ -e "/dev/disk/by-partlabel/soccp_$SLOT" ]; then
+		mount_ro "soccp_$SLOT" vfat; m=$MNT
+		img=$(find_ci "$m" image)
+		if [ -n "$img" ]; then
+			for f in "$img"/*; do [ -f "$f" ] && cp --no-preserve=mode,ownership "$f" "$ANDROID/soccp/"; done
+			ok "soccp_$SLOT image/"
+		fi
+	fi
 
 	mount_ro "dsp_$SLOT" ext4; m=$MNT
 	[ -d "$m/adsp" ] || die "dsp_$SLOT has no adsp/ directory"
@@ -472,7 +484,7 @@ android_extract() {
 		rm -f "$ANDROID/$part.img"
 		ok "${part}_$SLOT"
 	done
-	touch "$ANDROID/.done-$SLOT"
+	touch "$ANDROID/.done2-$SLOT"
 }
 
 # file from vendor or odm, whichever has it
@@ -510,8 +522,14 @@ c_firmware() {
 	squash modem_dtb "$d/modem_dtb.mbn" || die "no modem_dtb.mdt in modem_$SLOT"
 	squash ipa_fws "$d/ipa_fws.mbn" || die "no ipa_fws.mdt in modem_$SLOT"
 	# SoCCP is started by the boot firmware; Linux needs it only to restart it
-	if squash soccp "$d/soccp.mbn"; then squash soccp_dtb "$d/soccp_dtb.mbn" || true
-	else warn "no soccp.mdt in modem_$SLOT (only needed to restart the SoCCP)"; fi
+	# (myron: soccp_X holds soccp.mbn + soccp_dtb.mbn; older layouts split
+	# them into .mdt/.bNN in modem_X)
+	if f=$(find_ci "$ANDROID/soccp" soccp.mbn) && [ -n "$f" ]; then
+		put_fw "$f" "$d/soccp.mbn"
+		f=$(find_ci "$ANDROID/soccp" soccp_dtb.mbn)
+		if [ -n "$f" ]; then put_fw "$f" "$d/soccp_dtb.mbn"; fi
+	elif squash soccp "$d/soccp.mbn"; then squash soccp_dtb "$d/soccp_dtb.mbn" || true
+	else warn "no SoCCP firmware in soccp_$SLOT or modem_$SLOT (only needed to restart the SoCCP)"; fi
 	for f in "$ANDROID"/image/*.jsn; do
 		n=$(basename "$f" | tr '[:upper:]' '[:lower:]')
 		case $n in adsp*|modem*) put_fw "$f" "$d/$n" ;; esac
@@ -1083,7 +1101,7 @@ names() { local p; for p in "$@"; do printf '%s ' "${p##*/}"; done; }
 check() {
 	local d=/lib/firmware/qcom/kaanapali/xiaomi/myron f s
 	log "firmware"
-	for f in adsp.mbn modem.mbn ipa_fws.mbn gen80200_zap.mbn tfa98xx.cnt voice.bin; do
+	for f in adsp.mbn modem.mbn ipa_fws.mbn soccp.mbn gen80200_zap.mbn tfa98xx.cnt voice.bin vpu40_2v.mbn; do
 		if [ -e "$d/$f" ] || [ -e "/lib/firmware/updates/qcom/kaanapali/xiaomi/myron/$f" ]; then ok "$f"
 		else echo "   missing $f"; fi
 	done
