@@ -61,6 +61,7 @@ patched kernel, or a stock image whose hash does not match its footer.
 | `config/DualBoot.Sm8850.cfg` | UEFI load address and size |
 | `uefi/SM8850_EFI.fd` | myron UEFI (mu_aloha_platforms) |
 | `esp/grub.cfg` | GRUB menu, goes to `ESP:/EFI/BOOT/grub.cfg` |
+| `esp/grub/` | prebuilt GRUB 2.12 `BOOTAA64.EFI`, `arm64-efi/` modules, 40 px font → `ESP:/EFI/BOOT/` |
 | `esp/init` | initramfs `/init` (busybox) |
 | `esp/mkinitramfs.py` | builds `ESP:/Boot/initramfs.img` (no root needed) |
 | `esp/plymouth-overlay.sh` | optional boot splash for the initramfs |

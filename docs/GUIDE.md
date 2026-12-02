@@ -143,7 +143,10 @@ Boot/kaanapali-xiaomi-myron.dtb
 Boot/initramfs.img                step 6
 ```
 
-GRUB for arm64 EFI (Debian/Ubuntu PC: `apt install grub-efi-arm64-bin`):
+A ready GRUB 2.12 (the one that boots the reference phone), its modules
+and the large menu font are in [`dualboot/esp/grub/`](../dualboot/esp/grub):
+copy that folder's contents to `EFI/BOOT/`. Or build GRUB yourself
+(Debian/Ubuntu PC: `apt install grub-efi-arm64-bin`):
 
 ```sh
 grub-mkimage -O arm64-efi -p /EFI/BOOT -o BOOTAA64.EFI \
@@ -161,7 +164,8 @@ push them and mount the ESP inside TWRP:
 ```sh
 adb shell 'mkdir -p /tmp/esp && mount -t vfat /dev/block/by-name/esp /tmp/esp'
 adb shell mkdir -p /tmp/esp/EFI/BOOT /tmp/esp/Boot
-adb push BOOTAA64.EFI dualboot/esp/grub.cfg /tmp/esp/EFI/BOOT/
+adb push dualboot/esp/grub/. /tmp/esp/EFI/BOOT/      # BOOTAA64.EFI, arm64-efi/, fonts/
+adb push dualboot/esp/grub.cfg /tmp/esp/EFI/BOOT/
 adb push vmlinuz.efi kaanapali-xiaomi-myron.dtb initramfs.img /tmp/esp/Boot/
 adb shell 'sync; umount /tmp/esp'
 ```
