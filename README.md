@@ -7,7 +7,7 @@ Android stays installed: press Volume Up after the boot logo to go UEFI -> GRUB 
 
 | Works | Partly | Not yet / untested |
 |---|---|---|
-| Display (120 Hz), touch, GPU (Turnip), Wi-Fi, Bluetooth, modem + mobile data + calls, speakers, 3 mics, haptics, USB-C dual role, battery, Iris video decode/encode, DisplayPort over USB-C (4K 60 Hz) | sensors (rotation OK, light imprecise, proximity dead) | suspend (kernel ready, untested), cameras, flash LED, USB 3 data |
+| Display (120 Hz), touch, GPU (Turnip), Wi-Fi, Bluetooth, modem + mobile data + calls, speakers, 3 mics, haptics, USB-C dual role, battery, Iris video decode/encode, DisplayPort over USB-C (4K 60 Hz) | sensors (rotation OK, light imprecise, proximity dead) | suspend (kernel + setup ready, untested: run `myron-suspend-test`), DP audio, back speaker, cameras, flash LED, USB 3 data, modem crash recovery |
 
 ## Contents
 
@@ -15,10 +15,11 @@ Android stays installed: press Volume Up after the boot logo to go UEFI -> GRUB 
 |---|---|
 | `kernel/` | Linux 7.4-rc4 + myron patches (submodule, branch `myron/all`) |
 | `docs/GUIDE.md` | the full installation guide |
+| `docs/STATUS.md` | what works, what is untested, what is left, how to publish |
 | `kernel-build/` | optimized clang build (ThinLTO, AutoFDO, Propeller) |
 | `tools/deploy-kernel.sh` | install a built kernel on the running phone over ssh |
 | `tools/twrp-kernel-package/` | build a zip that installs a kernel from TWRP (with backups and rollback) |
-| `tools/myron-suspend-test` | on the phone: s2idle self-test, logs to /var/log/myron-suspend and the ESP |
+| `tools/myron-suspend-test` | on the phone: s2idle self-test, logs to /var/log/myron-suspend and the ESP (installed by `myron-setup`) |
 | `userdata-shrink/` | shrink Android userdata (F2FS) and create the `esp` + `linux` partitions from TWRP |
 | `dualboot/` | boot_b patcher (Volume Up -> UEFI), UEFI FD, GRUB config, initramfs |
 | `mass-storage/` | expose `esp`/`linux` to the PC as USB disks from TWRP |

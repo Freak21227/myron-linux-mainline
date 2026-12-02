@@ -275,8 +275,18 @@ reboot
 
 It reads the firmware and calibration from Android's partitions (read
 only), builds the missing userspace (rmtfs, tqftpserv, hexagonrpcd...),
-and sets up modem, calls, sensors, audio, haptics, Wi-Fi, Bluetooth, USB
-and video.
+and sets up modem, calls, sensors, audio, haptics, Wi-Fi, Bluetooth, USB,
+video and suspend.
+
+**Suspend** is new and untested. Check it once with
+`sudo myron-suspend-test` (see [myron-setup/README.md](../myron-setup/README.md#suspend-test))
+before relying on it; the GRUB entry from `grub.cfg` already boots with
+`mem_sleep_default=s2idle`.
+
+**DisplayPort** needs no setup: a USB-C to DP/HDMI adapter or dock gives up
+to 4K 60 Hz (tested). Adapters with pin assignment C get 4 DP lanes and
+USB runs at 2.0 speed through them; pin D adapters get 2 lanes + USB 3. GNOME extends the desktop to it;
+choose "mirror" in Settings → Displays if wanted. DP audio is not supported yet.
 
 **GPU for games/Vulkan apps:** [`turnip/build-turnip.sh`](../turnip) builds
 Turnip with the A8XX fixes, in a separate prefix:
@@ -330,3 +340,5 @@ rebuilding the initramfs if the GPU/ADSP files changed).
 | "is not the Linux root" in the log | The `linux` partition lacks label `myron-root` or is not ext4. |
 | Stays in the initramfs | `/etc/myron-switch` is missing in the root fs. |
 | No sound, modem, sensors | Run `./myron-setup check`. |
+| Phone does not wake from sleep | Force a reboot (Power + Volume Down ~10 s), run `sudo myron-suspend-test` again: it saves the crashed boot's log. To avoid sleep until fixed: `systemctl mask sleep.target suspend.target`. |
+| External monitor at 30 Hz | Adapter gives only 2 DP lanes (pin D) or the kernel is older than `myron/all` with DP; check `dmesg \| grep -i 'sink.*lanes'`. |

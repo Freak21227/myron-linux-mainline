@@ -16,7 +16,8 @@ freshly installed **systemd** distribution that boots the myron kernel:
 | `bluetooth`    | WCN7860 Bluetooth firmware, public address (Wi-Fi MAC + 1) |
 | `usb`          | USB gadget (serial + ethernet, 172.16.42.1) when a PC is attached |
 | `gpu`          | Mesa built from a known-good commit, only if the distribution's Mesa does not drive the Adreno 840 |
-| `video`        | Iris video decoder/encoder firmware (H.264, HEVC, VP9) from the firmware partition; GStreamer and FFmpeg V4L2 codecs |
+| `video`        | Iris video decoder/encoder firmware (H.264, HEVC, VP9, AV1) from the firmware partition; GStreamer and FFmpeg V4L2 codecs |
+| `suspend`      | s2idle as the sleep mode (systemd `MemorySleepMode`, for boot loaders without `mem_sleep_default=s2idle`), `myron-suspend-test` in `/usr/local/sbin` |
 
 ## Use
 
@@ -78,6 +79,7 @@ Everything installed is listed in `/var/lib/myron-setup/files`; the log is
 myron-setup               the script
 lib/androidparts.py       read-only GPT slot / super (LP) / .mdt helpers
 files/                    units, udev rules, helpers, UCM, topology, theme
+files/sbin/myron-suspend-test   s2idle self-test (see below)
 patches/                  hexagonrpcd, ModemManager and voicegen patches
 data/voice.toml           voice profile description (+ MVSA v2 -> v1)
 ```
@@ -93,3 +95,20 @@ all pinned sources fetch, the patches apply, and rmtfs, tqftpserv and
 hexagonrpcd build and resolve their private libraries; package names exist
 in Debian trixie, Fedora 43 and Arch. A complete run on the phone itself
 has not been done yet.
+
+## Suspend test
+
+Suspend (s2idle) is in the kernel since `myron/all` 679f77a but has not
+been tried on the phone. Once, after `myron-setup` and a reboot:
+
+```sh
+sudo myron-suspend-test        # ~4 minutes, do not touch the phone
+```
+
+It runs the kernel's `pm_test` freezer/devices steps and two real 30 s
+sleeps woken by the RTC, and records Wi-Fi, Bluetooth, modem, sensors,
+`suspend_stats` and the RPMh sleep counters before and after each step.
+Read `/var/log/myron-suspend/<time>/summary.txt` (also on the ESP under
+`logs/`). If the phone hangs, force a reboot (Power + Volume Down, ~10 s)
+and run it again: it saves the crashed boot's kernel log and pstore first.
+Wake-on-WLAN is not configured; Wi-Fi reconnects after waking.

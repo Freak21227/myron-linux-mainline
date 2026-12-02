@@ -4,7 +4,7 @@
 # myron-setup: make the hardware of the Xiaomi POCO F8 Ultra (myron, SM8850)
 # work on a freshly installed systemd distribution running the myron kernel:
 # modem + mobile data, calls with audio, speakers, microphones, sensors,
-# haptics, Wi-Fi, Bluetooth, USB gadget and the GPU.
+# haptics, Wi-Fi, Bluetooth, USB gadget, the GPU, video and suspend.
 #
 # Run as root on the phone, from this directory (the files/, lib/, patches/
 # and data/ next to it are used):
@@ -74,7 +74,7 @@ MESA_REV=8a9009e0482c8770933c7f2661872677cf013f6e             # runs the Adreno 
 # voice.bin made from the stock ACDB of firmware OS4.0.1.0 (the one tested)
 VOICE_MD5=802dcfaf756eeb84747fc09747b82132
 
-COMPONENTS=(firmware modem modemmanager sensors audio voice haptics wifi bluetooth usb gpu video)
+COMPONENTS=(firmware modem modemmanager sensors audio voice haptics wifi bluetooth usb gpu video suspend)
 declare -A DESC=(
 	[firmware]="ADSP, modem, IPA, SoCCP and GPU firmware from the Android partitions"
 	[modem]="rmtfs + tqftpserv (built here), modem recovery rule, EFS copies"
@@ -88,6 +88,7 @@ declare -A DESC=(
 	[usb]="USB gadget (serial + ethernet 172.16.42.1) when a PC is attached"
 	[gpu]="Adreno 840 zap shader and microcode, Mesa if needed"
 	[video]="Iris video decoder/encoder firmware, GStreamer/FFmpeg V4L2 codecs"
+	[suspend]="s2idle as the sleep mode, myron-suspend-test self-test tool"
 )
 
 # --------------------------------------------------------------------------
@@ -1005,6 +1006,25 @@ c_video() {
 	echo "   mpv: --hwdec=v4l2m2m-copy   ffmpeg: -c:v h264_v4l2m2m / hevc_v4l2m2m"
 }
 
+# Suspend: PSCI "deep" (mem) returns at once on this firmware, only s2idle
+# sleeps. The kernel command line of the guide sets mem_sleep_default=s2idle;
+# systemd >= 256 sets it too (MemorySleepMode), for boot loaders without it.
+c_suspend() {
+	put_text 0644 /etc/systemd/sleep.conf.d/50-myron.conf <<-EOF
+	# myron-setup: deep (PSCI system suspend) does not sleep on this phone
+	[Sleep]
+	MemorySleepMode=s2idle
+	EOF
+	put 0755 "$FILES/sbin/myron-suspend-test" /usr/local/sbin/myron-suspend-test
+	if grep -q '\[s2idle\]' /sys/power/mem_sleep 2>/dev/null; then
+		ok "sleep mode is s2idle"
+	else
+		warn "sleep mode is $(cat /sys/power/mem_sleep 2>/dev/null || echo unknown): add mem_sleep_default=s2idle to the kernel command line (needs systemd >= 256 otherwise)"
+	fi
+	ok "test it once: sudo myron-suspend-test (logs in /var/log/myron-suspend)"
+	echo "   wake-on-WLAN is not set up (try: iw phy phy0 wowlan enable disconnect magic-packet - untested)"
+}
+
 gpu_hw_ok() {
 	have eglinfo || return 2
 	local r
@@ -1086,6 +1106,7 @@ check() {
 	echo "   gpu: $( (gpu_hw_ok && echo "hardware rendering") || echo "no hardware rendering (or no eglinfo)")"
 	echo "   video: $(for f in /sys/class/video4linux/video*; do printf '%s ' "$(cat "$f/name" 2>/dev/null)"; done)"
 	echo "   gstreamer: $( (gst-inspect-1.0 v4l2h264dec >/dev/null 2>&1 && echo "v4l2h264dec available") || echo "no V4L2 H.264 decoder element")"
+	echo "   sleep mode: $(cat /sys/power/mem_sleep 2>/dev/null || echo unknown), suspends ok/failed: $(cat /sys/power/suspend_stats/success 2>/dev/null || echo ?)/$(cat /sys/power/suspend_stats/fail 2>/dev/null || echo ?)"
 	echo "   vibrator: $(grep -l qcom-spmi-haptics /sys/class/input/*/name 2>/dev/null | head -1 | sed 's|/name||' || echo none)"
 }
 
@@ -1174,7 +1195,7 @@ avail=$(df --output=avail -k "$CACHE" | tail -1)
 [ "$avail" -gt $((6 * 1024 * 1024)) ] || die "need 6 GB free in $CACHE"
 
 for c in "${SELECTED[@]}"; do
-	case $c in usb|haptics|modemmanager|gpu) ;; *) android_slot; break ;; esac
+	case $c in usb|haptics|modemmanager|gpu|suspend) ;; *) android_slot; break ;; esac
 done
 
 for c in "${SELECTED[@]}"; do
