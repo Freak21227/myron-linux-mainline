@@ -2,7 +2,8 @@
 # Install the kernel built in kernel/out on the myron phone while it runs
 # Debian: modules (old tree kept in /root/modules-<rel>-<stamp>), extra
 # firmware files, and ESP Boot/vmlinuz.efi + DTB (old ones kept as
-# *.<tag>). Then reboot by hand (hold volume up after the logo for Linux).
+# *.<tag>) and Boot/version.cfg (the release GRUB shows). Then reboot by
+# hand (hold volume up after the logo for Linux).
 #
 # usage: [OUT=kernel/out] [SSH_KEY=~/.ssh/id_ed25519] deploy-kernel.sh <tag> <phone-ip> [firmware-file...]
 #   <tag>           suffix for the backups of the old files, e.g. "pre-rc5"
@@ -58,7 +59,9 @@ scp -q "${SSHO[@]}" "$STAGE/vmlinuz.efi" "$STAGE/kaanapali-xiaomi-myron.dtb" "$S
 	mkdir -p /mnt/esp; mountpoint -q /mnt/esp || mount -t vfat \$dev /mnt/esp
 	cp /mnt/esp/Boot/vmlinuz.efi /mnt/esp/Boot/vmlinuz.efi.$TAG
 	cp /mnt/esp/Boot/kaanapali-xiaomi-myron.dtb /mnt/esp/Boot/kaanapali-xiaomi-myron.dtb.$TAG
+	[ -e /mnt/esp/Boot/version.cfg ] && cp /mnt/esp/Boot/version.cfg /mnt/esp/Boot/version.cfg.$TAG
 	cp /tmp/vmlinuz.efi /tmp/kaanapali-xiaomi-myron.dtb /mnt/esp/Boot/
+	echo 'set myron_version=\"$REL\"' > /mnt/esp/Boot/version.cfg
 	cd /mnt/esp/Boot && cp /tmp/boot.sha256 . && sha256sum -c --quiet boot.sha256 && rm boot.sha256
 	cd /; sync; umount /mnt/esp; rm -f /tmp/vmlinuz.efi /tmp/kaanapali-xiaomi-myron.dtb /tmp/boot.sha256"
 cat "$STAGE/boot.sha256"

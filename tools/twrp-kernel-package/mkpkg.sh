@@ -1,11 +1,12 @@
 #!/bin/bash
 # Build a TWRP-installable kernel zip from a kernel build directory.
-#   mkpkg.sh <out-dir> <name> <tag> "<grub menu title for the previous kernel>" [src-desc]
+#   mkpkg.sh <out-dir> <name> <tag> [src-desc]
 # CMDLINE_ADD="a=b c=d": kernel parameters install.sh adds to myron_base in grub.cfg
-# e.g. mkpkg.sh kernel/out-fast dp4 pre-dp4 "Linux - kernel before dp4" "myron/all 944d2bd"
+# e.g. mkpkg.sh kernel/out-fast dp4 pre-dp4 "myron/all 944d2bd"
+# <tag> names the backups of the old ESP files (Boot/*.<tag>) that rollback.sh restores.
 # Output: $DEST (default tools/twrp-kernel-package/out)/myron-<name>-kernel.zip
 set -euo pipefail
-OUT=$1 NAME=$2 TAG=$3 MENU=$4 SRC=${5:-}
+OUT=$1 NAME=$2 TAG=$3 SRC=${4:-}
 HERE=$(cd "$(dirname "$0")" && pwd)
 KSRC=${KSRC:-$(cd "$HERE/../../kernel" && pwd)}
 DEST=${DEST:-$HERE/out}
@@ -39,7 +40,7 @@ if [ -n "${EXTRA_ROOT:-}" ]; then
 		find usr -type f | sort | xargs sha256sum > "$P/EXTRA.sha256")
 fi
 for t in install rollback; do
-	sed -e "s|@REL@|$REL|g" -e "s|@TAG@|$TAG|g" -e "s|@NAME@|$NAME|g" -e "s|@MENU@|$MENU|g" -e "s|@SRC@|$SRC|g" -e "s|@CMDLINE@|${CMDLINE_ADD:-}|g" \
+	sed -e "s|@REL@|$REL|g" -e "s|@TAG@|$TAG|g" -e "s|@NAME@|$NAME|g" -e "s|@SRC@|$SRC|g" -e "s|@CMDLINE@|${CMDLINE_ADD:-}|g" \
 		"$HERE/$t.sh.tmpl" > "$P/$t.sh"
 	sh -n "$P/$t.sh"
 done
@@ -52,9 +53,9 @@ Install in TWRP:
   2) TWRP terminal:
        cd /tmp && rm -rf k && mkdir k && cd k && unzip -o ../myron-$NAME-kernel.zip
        sh install.sh
-  3) reboot, hold Volume Up after the logo -> GRUB -> "Linux (myron)"
+  3) reboot, hold Volume Up after the logo -> GRUB -> "myron-linux $REL"
 
-Undo: GRUB "$MENU", or in TWRP: sh rollback.sh
+Undo: in TWRP, sh rollback.sh
 EOF
 rm -rf "$P/stage"
 (cd "$P" && sha256sum boot/vmlinuz.efi boot/kaanapali-xiaomi-myron.dtb modules.tar MODULES.sha256 install.sh rollback.sh README.txt \

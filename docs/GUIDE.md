@@ -141,6 +141,7 @@ EFI/BOOT/grub.cfg                 dualboot/esp/grub.cfg
 Boot/vmlinuz.efi
 Boot/kaanapali-xiaomi-myron.dtb
 Boot/initramfs.img                step 6
+Boot/version.cfg                  set myron_version="<release>" (menu text; optional)
 ```
 
 A ready GRUB 2.12 (the one that boots the reference phone), its modules
@@ -167,6 +168,8 @@ adb shell mkdir -p /tmp/esp/EFI/BOOT /tmp/esp/Boot
 adb push dualboot/esp/grub/. /tmp/esp/EFI/BOOT/      # BOOTAA64.EFI, arm64-efi/, fonts/
 adb push dualboot/esp/grub.cfg /tmp/esp/EFI/BOOT/
 adb push vmlinuz.efi kaanapali-xiaomi-myron.dtb initramfs.img /tmp/esp/Boot/
+echo "set myron_version=\"$(cat kernel/out/include/config/kernel.release)\"" > version.cfg
+adb push version.cfg /tmp/esp/Boot/
 adb shell 'sync; umount /tmp/esp'
 ```
 
@@ -264,7 +267,7 @@ the exported disk; give it the label `myron-root` (`e2label`).
 
 ## 8. First boot and hardware setup
 
-Reboot, hold **Volume Up after the logo**, pick "Linux (myron)" in GRUB.
+Reboot, hold **Volume Up after the logo**, pick "myron-linux <version>" in GRUB.
 On a USB connection the phone is also `172.16.42.1` (DHCP gives the PC an
 address), so `ssh root@172.16.42.1` works once sshd is installed.
 
@@ -308,19 +311,19 @@ From the PC, with the phone running Linux and reachable by ssh as root:
 tools/deploy-kernel.sh pre-update 172.16.42.1
 ```
 
-It installs the modules, backs up the old ESP kernel/DTB as `*.pre-update`
-and copies the new ones. To keep a known-good kernel in GRUB, copy it to
-`Boot/vmlinuz-backup.efi` and `Boot/kaanapali-xiaomi-myron-backup.dtb`.
+It installs the modules, backs up the old ESP kernel/DTB/version.cfg as
+`*.pre-update` and copies the new ones; GRUB then shows the new release.
+The GRUB menu has only "myron-linux <version>" and "Reboot": to go back,
+restore the `*.pre-update` files (from Linux, TWRP or mass storage).
 
 Without ssh, or when Linux does not boot: build a zip that installs from
-TWRP (kernel, DTB and modules, with backups and a GRUB entry for the
-previous kernel; `rollback.sh` undoes it). `CMDLINE_ADD` parameters are
+TWRP (kernel, DTB and modules, with backups; `rollback.sh` undoes it). `CMDLINE_ADD` parameters are
 added to `myron_base` in `grub.cfg` once (here: s2idle suspend, as PSCI
 "deep" returns at once on this firmware):
 
 ```sh
 CMDLINE_ADD="mem_sleep_default=s2idle" \
-	tools/twrp-kernel-package/mkpkg.sh kernel/out-fast v7 pre-v7 "Linux - kernel before v7" "myron/all 679f77a"
+	tools/twrp-kernel-package/mkpkg.sh kernel/out-fast v7 pre-v7 "myron/all 679f77a"
 adb push tools/twrp-kernel-package/out/myron-v7-kernel.zip /tmp/
 # TWRP terminal: cd /tmp && mkdir k && cd k && unzip ../myron-v7-kernel.zip && sh install.sh
 ```
@@ -340,7 +343,7 @@ rebuilding the initramfs if the GPU/ADSP files changed).
 | Volume Up does nothing, Android starts | Pressed too early (that is the recovery key combo) or too late; press it as soon as the logo shows. Check that `boot` of the **active** slot was flashed. |
 | Phone drops to fastboot after flashing | The AVB footer was not rewritten: use `build-dualboot.py`, not the patcher alone. |
 | GRUB: "ESP partition / /Boot/vmlinuz.efi not found" | ESP not labelled `ESP`, or files in the wrong folder. |
-| Stuck at the splash / black screen | Pick "Linux - verbose" in GRUB. Logs are in `ESP:/logs/`. Over USB: `telnet 172.16.42.1`. |
+| Stuck at the splash / black screen | In GRUB press `e` on "myron-linux", replace `quiet splash loglevel=3` with `loglevel=7 earlycon=efifb`, boot with Ctrl-X. Logs are in `ESP:/logs/`. Over USB: `telnet 172.16.42.1`. |
 | "is not the Linux root" in the log | The `linux` partition lacks label `myron-root` or is not ext4. |
 | Stays in the initramfs | `/etc/myron-switch` is missing in the root fs. |
 | No sound, modem, sensors | Run `./myron-setup check`. |

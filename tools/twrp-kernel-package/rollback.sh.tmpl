@@ -1,5 +1,5 @@
 #!/system/bin/sh
-# Undoes install.sh: restores the ESP kernel, DTB and grub.cfg from the *.@TAG@
+# Undoes install.sh: restores the ESP kernel, DTB, grub.cfg and version.cfg from the *.@TAG@
 # backups. In TWRP: sh rollback.sh
 # (The new kernel's modules stay in usr/lib/modules/@REL@; harmless, the old
 #  kernel uses its own modules directory.)
@@ -27,6 +27,7 @@ done
 cp "$B/vmlinuz.efi.$TAG" "$B/vmlinuz.efi"
 cp "$B/kaanapali-xiaomi-myron.dtb.$TAG" "$B/kaanapali-xiaomi-myron.dtb"
 [ -e "$ESPM/EFI/BOOT/grub.cfg.$TAG" ] && cp "$ESPM/EFI/BOOT/grub.cfg.$TAG" "$ESPM/EFI/BOOT/grub.cfg"
+if [ -e "$B/version.cfg.$TAG" ]; then cp "$B/version.cfg.$TAG" "$B/version.cfg"; else rm -f "$B/version.cfg"; fi
 sync
 umount "$ESPM"
 echo "[myron-kernel] restored: old kernel, DTB and grub.cfg are back. Reboot."

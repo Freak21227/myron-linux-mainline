@@ -9,7 +9,8 @@
 #    (never touches the /lib -> usr/lib link; checks it afterwards)
 #  - keeps the old ESP Boot/vmlinuz.efi and DTB as *.@TAG@ (once),
 #    copies the new ones and checks their sha256
-#  - keeps grub.cfg as grub.cfg.@TAG@ and adds the entry "@MENU@"
+#  - keeps grub.cfg and Boot/version.cfg as *.@TAG@, writes Boot/version.cfg
+#    (GRUB shows "myron-linux @REL@"); grub.cfg only gets CMDLINE_ADD parameters
 # Undo: sh rollback.sh
 set -eu
 
@@ -128,19 +129,12 @@ for w in @CMDLINE@; do
 		say "GRUB: added to myron_base: $w"
 	fi
 done
-if ! grep -q "id myron-$TAG" "$G"; then
-	cat >> "$G" <<-'EOF'
-
-	# myron @NAME@ install: the kernel from before it
-	menuentry "@MENU@" --id myron-@TAG@ {
-	  devicetree /Boot/kaanapali-xiaomi-myron.dtb.@TAG@
-	  linux /Boot/vmlinuz.efi.@TAG@ $myron_quiet $myron_base
-	  initrd /Boot/initramfs.img
-	}
-	EOF
-	say "GRUB: added '@MENU@'"
-fi
+V="$B/version.cfg"
+[ -e "$V.$TAG" ] || { [ -e "$V" ] && cp "$V" "$V.$TAG"; } || true
+echo "set myron_version=\"$REL\"" > "$V"
+sync
+say "GRUB: menu shows 'myron-linux $REL'"
 
 cleanup
-say "DONE. Reboot, hold Volume Up after the logo -> 'Linux (myron)'."
-say "If it fails: GRUB '@MENU@', or in TWRP: sh rollback.sh"
+say "DONE. Reboot, hold Volume Up after the logo -> 'myron-linux $REL'."
+say "If it fails: in TWRP, sh rollback.sh"
