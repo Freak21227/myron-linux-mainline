@@ -295,6 +295,10 @@ to 4K 60 Hz (tested). Adapters with pin assignment C get 4 DP lanes and
 USB runs at 2.0 speed through them; pin D adapters get 2 lanes + USB 3. GNOME extends the desktop to it;
 choose "mirror" in Settings → Displays if wanted. DP audio is not supported yet.
 
+**Desktop:** the reference phone uses GNOME Shell Mobile with the fixes in
+[`gnome-mobile/`](../gnome-mobile) (without them the lock screen never asks
+for the PIN). Install the release `.deb`s or build it with `gnome-mobile/build.sh`.
+
 **GPU for games/Vulkan apps:** [`turnip/build-turnip.sh`](../turnip) builds
 Turnip with the A8XX fixes, in a separate prefix:
 

@@ -1,0 +1,18 @@
+diff --git a/clutter/clutter/clutter-sprite.c b/clutter/clutter/clutter-sprite.c
+index 5e77886..1b8a3a0 100644
+--- a/clutter/clutter/clutter-sprite.c
++++ b/clutter/clutter/clutter-sprite.c
+@@ -1342,7 +1342,12 @@ clutter_sprite_setup_sequence_actions_special (ClutterSprite *sprite)
+   ClutterSpritePrivate *priv = clutter_sprite_get_instance_private (sprite);
+   unsigned int i, j;
+ 
+-  g_assert (priv->press_count > 0);
++  /* A gesture can reset its state machine after the sequence it still lists
++   * was released (seen in the GNOME Shell swipe tracker while answering a
++   * call on a phone): with no press left there is nothing to set up, so do
++   * not abort the compositor. */
++  if (priv->press_count == 0)
++    return;
+ 
+   for (i = 0; i < priv->event_emission_chain->len; i++)
+     {

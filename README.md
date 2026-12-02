@@ -26,6 +26,7 @@ Android stays installed: press Volume Up after the boot logo to go UEFI -> GRUB 
 | `firmware/` | which firmware is needed and where it comes from (no blobs) |
 | `myron-setup/` | one script that sets up all hardware on a fresh systemd distro |
 | `turnip/` | Mesa Turnip patches for the Adreno 840 + build script |
+| `gnome-mobile/` | GNOME Shell Mobile fixes (lock screen, power button, PIN, keyboard, swipe crash), build + .deb scripts |
 
 ## Install, in short
 

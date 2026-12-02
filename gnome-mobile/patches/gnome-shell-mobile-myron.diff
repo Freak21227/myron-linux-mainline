@@ -1,0 +1,316 @@
+diff --git a/data/theme/gnome-shell-sass/widgets/_app-grid.scss b/data/theme/gnome-shell-sass/widgets/_app-grid.scss
+index 51226e0..c511e55 100644
+--- a/data/theme/gnome-shell-sass/widgets/_app-grid.scss
++++ b/data/theme/gnome-shell-sass/widgets/_app-grid.scss
+@@ -218,11 +218,13 @@ $page_indicator_size: 10px;
+     margin-top: 0;
+     margin-bottom: 0;
+ 
++    // let the 4 columns spread over the phone width instead of clustering
++    // in the middle (the spacing only grows up to these limits)
+     .icon-grid {
+       row-spacing: 0;
+       column-spacing: 0;
+-      max-row-spacing: $base_margin;
+-      max-column-spacing: $base_margin;
++      max-row-spacing: $base_margin * 4;
++      max-column-spacing: $base_margin * 12;
+       page-padding-left: 0;
+       page-padding-right: 0;
+     }
+diff --git a/js/gdm/authPrompt.js b/js/gdm/authPrompt.js
+index e0294d6..68a3c98 100644
+--- a/js/gdm/authPrompt.js
++++ b/js/gdm/authPrompt.js
+@@ -246,6 +246,8 @@ export const PinEntryIndicator = GObject.registerClass({
+ 
+             this.add_child(digitWidget);
+         }
++
++        this.connect('destroy', () => this.setIsLoading(false));
+     }
+ 
+     setActiveDigits(nDigits) {
+@@ -263,19 +265,20 @@ export const PinEntryIndicator = GObject.registerClass({
+     }
+ 
+     setIsLoading(loading) {
+-        if (!loading) {
+-            if (this._loadingAnimation) {
+-                GLib.source_remove(this._loadingAnimation);
+-                delete this._loadingAnimation;
+-            }
++        if (this._loadingAnimation) {
++            GLib.source_remove(this._loadingAnimation);
++            delete this._loadingAnimation;
++        }
+ 
++        if (!loading)
+             return;
+-        }
+ 
+         const playAnimation = () => {
+             let delay = 0;
+             for (let i = 0; i < this._totalNDigits; i++) {
+                 const digit = this.get_child_at_index(i);
++                if (!digit)
++                    return;
+ 
+                 digit.ease({
+                     delay,
+@@ -644,7 +647,7 @@ export const AuthPrompt = GObject.registerClass({
+         if (this._entry === this._passwordEntry)
+             this.startSpinning({animate: true});
+ 
+-        if (this._queryingService)
++        if (this._queryingService && this._pendingCallback)
+             this._completePendingCallback(this._entry.text);
+         else
+             this._preemptiveAnswer = this._entry.text;
+diff --git a/js/ui/keyboard.js b/js/ui/keyboard.js
+index 81f802b..e233bd8 100644
+--- a/js/ui/keyboard.js
++++ b/js/ui/keyboard.js
+@@ -30,6 +30,24 @@ const KEY_SIZE = 12;
+ const KEY_RELEASE_TIMEOUT = 50;
+ const BACKSPACE_WORD_DELETE_THRESHOLD = 50;
+ 
++/*
++ * Haptic feedback on key presses through feedbackd. Fire and forget: do not
++ * start feedbackd if it is not running, and ignore errors.
++ */
++function triggerKeyFeedback() {
++    Gio.DBus.session.call(
++        'org.sigxcpu.Feedback',
++        '/org/sigxcpu/Feedback',
++        'org.sigxcpu.Feedback',
++        'TriggerFeedback',
++        new GLib.Variant('(ssa{sv}i)', ['org.gnome.Shell', 'key-pressed', {}, -1]),
++        null,
++        Gio.DBusCallFlags.NO_AUTO_START,
++        -1,
++        null,
++        null);
++}
++
+ const AspectContainer = GObject.registerClass(
+ class AspectContainer extends St.Widget {
+     _init(params) {
+@@ -425,6 +443,7 @@ const Key = GObject.registerClass({
+ 
+     press() {
+         this.keyButton.add_style_pseudo_class('active');
++        triggerKeyFeedback();
+         this.emit('pressed');
+     }
+ 
+@@ -2347,15 +2366,31 @@ export const Keyboard = GObject.registerClass({
+                 window.move_resize_frame(false, currentFrameRect.x, currentWorkArea.y, currentFrameRect.width, currentWorkArea.height - (this.allocation.get_height() - this._bottomPanelBox.allocation.get_height()));
+             });
+ 
+-            window.unmaximize(Meta.MaximizeFlags.VERTICAL);
++            // mutter 51: unmaximize() takes no directions and would also
++            // unmaximize horizontally
++            window.set_unmaximize_flags(Meta.MaximizeFlags.VERTICAL);
+             window.move_resize_frame(false, frameRect.x, workArea.y, frameRect.width, workArea.height - (this.allocation.get_height() - (this._bottomPanelBox?.allocation.get_height() ?? 0)));
+ 
+             window.__keyboardMoved = true;
++
++            // set_maximize_flags() has no guard for windows being unmanaged
++            // (maximize() had one), and closing the window moves the focus,
++            // which lands in here: forget the window before that happens.
++            window.connectObject('unmanaging', () => {
++                delete window.__keyboardMoved;
++                if (this._bla) {
++                    this.disconnect(this._bla);
++                    delete this._bla;
++                }
++            }, this);
+         } else if (!show && window.__keyboardMoved) {
+-            this.disconnect(this._bla);
+-            delete this._bla;
++            window.disconnectObject(this);
++            if (this._bla) {
++                this.disconnect(this._bla);
++                delete this._bla;
++            }
+ 
+-            window.maximize(Meta.MaximizeFlags.VERTICAL);
++            window.set_maximize_flags(Meta.MaximizeFlags.VERTICAL);
+             delete window.__keyboardMoved;
+         }
+ 
+diff --git a/js/ui/screenShield.js b/js/ui/screenShield.js
+index 2e0c090..b7de260 100644
+--- a/js/ui/screenShield.js
++++ b/js/ui/screenShield.js
+@@ -111,10 +111,10 @@ export class ScreenShield extends Signals.EventEmitter {
+         // The unlock prompt is of no use while the display is off; go back to
+         // the clock page whenever the display leaves the ON state.
+         this._monitorManager = global.backend.get_monitor_manager();
+-        this._monitorManager.connectObject('power-save-mode-changed', () => {
+-            if (this._monitorManager.power_save_mode !== Meta.PowerSaveMode.ON)
+-                this.cancelUnlock();
+-        }, this);
++        // MetaPowerSave is not introspectable, so the new mode cannot be
++        // read here; showing the clock when the display turns on is harmless.
++        this._monitorManager.connectObject('power-save-mode-changed',
++            () => this.cancelUnlock(), this);
+ 
+         this._loginSession = null;
+         this._getLoginSession();
+@@ -409,7 +409,7 @@ export class ScreenShield extends Signals.EventEmitter {
+         if (!this._dialog)
+             return;
+ 
+-        this._dialog.cancel();
++        this._dialog.cancelUnlock?.();
+     }
+ 
+     _becomeModal() {
+@@ -453,7 +453,7 @@ export class ScreenShield extends Signals.EventEmitter {
+ 
+     _prepareForSleep(loginManager, aboutToSuspend) {
+         if (aboutToSuspend) {
+-            this._dialog?.cancel();
++            this._dialog?.cancelUnlock?.();
+             if (this._settings.get_boolean(LOCK_ENABLED_KEY))
+                 this.lock(true);
+         } else {
+diff --git a/js/ui/shellDBus.js b/js/ui/shellDBus.js
+index 89aa982..a22ec69 100644
+--- a/js/ui/shellDBus.js
++++ b/js/ui/shellDBus.js
+@@ -522,9 +522,30 @@ export class ScreenSaverDBus {
+             this._dbusImpl.emit_signal('ActiveChanged', GLib.Variant.new('(b)', [shield.active]));
+         });
+         screenShield.connect('wake-up-screen', () => {
++            this._lastDisplayChange = GLib.get_monotonic_time();
+             this._dbusImpl.emit_signal('WakeUpScreen', null);
+         });
+ 
++        // gsd-media-keys turns the power button into SetActive(true), also
++        // when the press is what woke the display up. Tell the two apart by
++        // the display state: the request of the waking press arrives while
++        // the display is still off. MetaPowerSave is not introspectable, so
++        // keep a copy of Mutter's D-Bus PowerSaveMode (0 = on), read
++        // asynchronously (a synchronous call into our own process would
++        // deadlock); null until the first read.
++        this._lastDisplayChange = 0;
++        this._powerSaveMode = null;
++        this._setActiveId = 0;
++        this._releaseWatchId = 0;
++        this._idleMonitor = global.backend.get_core_idle_monitor();
++        this._lockSettings = new Gio.Settings({schema_id: 'org.gnome.desktop.screensaver'});
++        global.backend.get_monitor_manager().connectObject(
++            'power-save-mode-changed', () => {
++                this._lastDisplayChange = GLib.get_monotonic_time();
++                this._readPowerSaveMode();
++            }, this);
++        this._readPowerSaveMode();
++
+         this._dbusImpl = Gio.DBusExportedObject.wrapJSObject(ScreenSaverIface, this);
+         this._dbusImpl.export(Gio.DBus.session, '/org/gnome/ScreenSaver');
+ 
+@@ -542,13 +563,101 @@ export class ScreenSaverDBus {
+         this._screenShield.lock(true);
+     }
+ 
++    _readPowerSaveMode() {
++        Gio.DBus.session.call(
++            'org.gnome.Mutter.DisplayConfig', '/org/gnome/Mutter/DisplayConfig',
++            'org.freedesktop.DBus.Properties', 'Get',
++            new GLib.Variant('(ss)', ['org.gnome.Mutter.DisplayConfig', 'PowerSaveMode']),
++            null, Gio.DBusCallFlags.NONE, -1, null, (conn, res) => {
++                try {
++                    const [value] = conn.call_finish(res).deepUnpack();
++                    this._powerSaveMode = value.deepUnpack();
++                } catch (e) {
++                    logError(e, 'Reading PowerSaveMode');
++                }
++            });
++    }
++
+     SetActive(active) {
++        if (active) {
++            const requested = GLib.get_monotonic_time();
++            this._cancelPendingActivate();
++            if (this._powerSaveMode !== null) {
++                // The waking press: nothing to do.
++                if (!this._isBlankingRequest(requested))
++                    return;
++                // The request comes on the key press. Blank once the key is
++                // released (the next input event), or at the latest after
++                // 400 ms: blanking while it is still down lets the release
++                // wake the display again.
++                const activate = () => {
++                    this._cancelPendingActivate();
++                    this._activateFromRequest(requested);
++                };
++                // User active watches fire once and are then removed.
++                this._releaseWatchId = this._idleMonitor.add_user_active_watch(() => {
++                    this._releaseWatchId = 0;
++                    activate();
++                });
++                this._setActiveId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 400, () => {
++                    this._setActiveId = 0;
++                    activate();
++                    return GLib.SOURCE_REMOVE;
++                });
++                return;
++            }
++            // Display state not known yet: wait to see whether the display
++            // wakes up around the press.
++            this._setActiveId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 600, () => {
++                this._setActiveId = 0;
++                this._activateFromRequest(requested);
++                return GLib.SOURCE_REMOVE;
++            });
++            return;
++        }
++
+         if (active)
+             this._screenShield.activate(true);
+         else
+             this._screenShield.deactivate(false);
+     }
+ 
++    _cancelPendingActivate() {
++        if (this._setActiveId)
++            GLib.source_remove(this._setActiveId);
++        this._setActiveId = 0;
++        if (this._releaseWatchId)
++            this._idleMonitor.remove_watch(this._releaseWatchId);
++        this._releaseWatchId = 0;
++    }
++
++    _isBlankingRequest(requested) {
++        // The display is off, or changed state just before this request:
++        // it was the waking press.
++        if (this._powerSaveMode !== null && this._powerSaveMode !== 0)
++            return false;
++        return this._lastDisplayChange < requested - 1000000;
++    }
++
++    _activateFromRequest(requested) {
++        if (!this._isBlankingRequest(requested))
++            return;
++
++        if (this._screenShield.active) {
++            // Already active, e.g. locked with the display on. gsd-power
++            // only blanks on an ActiveChanged edge, so replay one.
++            this._dbusImpl.emit_signal('ActiveChanged', GLib.Variant.new('(b)', [false]));
++            this._dbusImpl.emit_signal('ActiveChanged', GLib.Variant.new('(b)', [true]));
++        } else if (this._lockSettings.get_boolean('lock-enabled')) {
++            // Lock right away, like a phone, instead of after the fade.
++            // No slide-in: the display blanks anyway, and the animation only
++            // held back ActiveChanged (and so the blanking) by ~0.85 s.
++            this._screenShield.lock(false);
++        } else {
++            this._screenShield.activate(false);
++        }
++    }
++
+     GetActive() {
+         return this._screenShield.active;
+     }

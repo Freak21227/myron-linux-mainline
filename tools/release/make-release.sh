@@ -12,6 +12,8 @@
 #                                                        initramfs-nofw, version.cfg)
 #   myron-<release>-twrp.zip                             TWRP installer (tools/twrp-kernel-package)
 #   myron-linux-mainline-<commit>.tar.gz                 snapshot of this repository (no kernel/)
+#   myron-*.deb                                          GNOME Shell Mobile + Mesa debs, when
+#                                                        GNOME_DEBS=<dir with them> is set
 #   NOTES.md, SHA256SUMS
 #
 # No firmware blob goes into any file: the script stops if it finds one.
@@ -85,9 +87,15 @@ echo "== repository snapshot"
 git -C "$TOP" archive --format=tar.gz --prefix="myron-linux-mainline-$UCOMMIT/" \
 	-o "$DEST/myron-linux-mainline-$UCOMMIT.tar.gz" HEAD
 
+if [ -n "${GNOME_DEBS:-}" ]; then
+	echo "== GNOME debs from $GNOME_DEBS"
+	cp "$GNOME_DEBS"/myron-*.deb "$DEST/"
+fi
+
 echo "== firmware check"
 bad=$(for z in "$DEST"/*.zip; do python3 -I -c 'import sys,zipfile; print("\n".join(zipfile.ZipFile(sys.argv[1]).namelist()))' "$z"; done
-	for t in "$DEST"/*.tar.gz; do tar -tzf "$t"; done) || true
+	for t in "$DEST"/*.tar.gz; do tar -tzf "$t"; done
+	for d in "$DEST"/*.deb; do [ -e "$d" ] && dpkg-deb -c "$d" | awk '{print $NF}'; done) || true
 fw=$(printf '%s\n' "$bad" | grep -iE '\.(mbn|mdt|b[0-9]{2}|jsn|tlv)$|gen80200_|/lib/firmware/.+[^/]$|tfa98xx|acdb|vpu40|amss|regdb' |
 	grep -vE '^usr/lib/modules/|\.ko$' || true)
 [ -z "$fw" ] || { echo "firmware found in the release:" >&2; echo "$fw" >&2; exit 1; }

@@ -19,6 +19,7 @@ partitions, so resolve partitions by name and keep backups.
 | `initramfs-nofw.img` | busybox initramfs **without firmware** (see below) |
 | `config` | kernel configuration |
 | `myron-linux-mainline-@UCOMMIT@.tar.gz` | the repository: guide, `myron-setup`, dual boot tools, TWRP tools, Turnip patches |
+| `myron-*.deb` | GNOME Shell Mobile 51.1.mobile.23 with the myron fixes + Mesa for the Adreno 840 (Debian testing arm64; see `gnome-mobile/README.md`) |
 | `SHA256SUMS` | `sha256sum -c SHA256SUMS` |
 
 ## Firmware is not included
@@ -53,4 +54,5 @@ cameras, flash LED. Details: `docs/STATUS.md`.
 
 Kernel: GPL-2.0 (source: branch `myron/all`). GRUB 2.12: GPL-3.0-or-later
 (https://ftp.gnu.org/gnu/grub/grub-2.12.tar.xz). BusyBox: GPL-2.0 (Debian
-busybox-static). No proprietary firmware in any file.
+busybox-static). GNOME: GPL-2.0-or-later, Mesa: MIT (sources: upstream commits
+in `gnome-mobile/README.md` + the patches there). No proprietary firmware in any file.
