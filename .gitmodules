@@ -1,4 +1,4 @@
 [submodule "kernel"]
 	path = kernel
 	url = https://github.com/Xlie-Electronic-Customs/linux
-	branch = myron/dp
+	branch = myron/all

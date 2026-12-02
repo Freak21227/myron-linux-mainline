@@ -7,13 +7,13 @@ Android stays installed: press Volume Up after the boot logo to go UEFI -> GRUB 
 
 | Works | Partly | Not yet / untested |
 |---|---|---|
-| Display (120 Hz), touch, GPU (Turnip), Wi-Fi, Bluetooth, modem + mobile data + calls, speakers, 3 mics, haptics, USB-C dual role, battery, Iris video decode/encode | sensors (rotation OK, light imprecise, proximity dead) | DisplayPort + flash LED (new, not tested on hardware), cameras, USB 3 |
+| Display (120 Hz), touch, GPU (Turnip), Wi-Fi, Bluetooth, modem + mobile data + calls, speakers, 3 mics, haptics, USB-C dual role, battery, Iris video decode/encode, DisplayPort over USB-C (4K 60 Hz) | sensors (rotation OK, light imprecise, proximity dead) | cameras, flash LED, USB 3 data |
 
 ## Contents
 
 | Path | What |
 |---|---|
-| `kernel/` | Linux 7.4-rc4 + myron patches (submodule, branch `myron/dp`) |
+| `kernel/` | Linux 7.4-rc4 + myron patches (submodule, branch `myron/all`) |
 | `docs/GUIDE.md` | the full installation guide |
 | `kernel-build/` | optimized clang build (ThinLTO, AutoFDO, Propeller) |
 | `tools/deploy-kernel.sh` | install a built kernel on the running phone over ssh |
