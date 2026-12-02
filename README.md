@@ -7,7 +7,7 @@ Android stays installed: press Volume Up after the boot logo to go UEFI -> GRUB 
 
 | Works | Partly | Not yet / untested |
 |---|---|---|
-| Display (120 Hz), touch, GPU (Turnip), Wi-Fi, Bluetooth, modem + mobile data + calls, speakers, 3 mics, haptics, USB-C dual role, battery, Iris video decode/encode, DisplayPort over USB-C (4K 60 Hz) | sensors (rotation OK, light imprecise, proximity dead) | cameras, flash LED, USB 3 data |
+| Display (120 Hz), touch, GPU (Turnip), Wi-Fi, Bluetooth, modem + mobile data + calls, speakers, 3 mics, haptics, USB-C dual role, battery, Iris video decode/encode, DisplayPort over USB-C (4K 60 Hz) | sensors (rotation OK, light imprecise, proximity dead) | suspend (kernel ready, untested), cameras, flash LED, USB 3 data |
 
 ## Contents
 

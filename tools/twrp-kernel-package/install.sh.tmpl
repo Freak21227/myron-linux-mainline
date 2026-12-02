@@ -107,6 +107,18 @@ say "ESP: new kernel and DTB verified"
 
 G="$ESPM/EFI/BOOT/grub.cfg"
 [ -e "$G.$TAG" ] || cp "$G" "$G.$TAG"
+# kernel parameters for the default entries (all use $myron_base)
+for w in @CMDLINE@; do
+	k=${w%=*}
+	if ! grep -q '^set myron_base="' "$G"; then
+		say "GRUB: no myron_base line, $w not added"
+	elif grep -q "^set myron_base=\"[^\"]*$k=" "$G"; then
+		say "GRUB: $k already set, left alone"
+	else
+		sed -i "s|^set myron_base=\"\([^\"]*\)\"|set myron_base=\"\1 $w\"|" "$G"
+		say "GRUB: added to myron_base: $w"
+	fi
+done
 if ! grep -q "id myron-$TAG" "$G"; then
 	cat >> "$G" <<-'EOF'
 

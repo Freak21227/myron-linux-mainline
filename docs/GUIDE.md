@@ -300,12 +300,15 @@ and copies the new ones. To keep a known-good kernel in GRUB, copy it to
 
 Without ssh, or when Linux does not boot: build a zip that installs from
 TWRP (kernel, DTB and modules, with backups and a GRUB entry for the
-previous kernel; `rollback.sh` undoes it):
+previous kernel; `rollback.sh` undoes it). `CMDLINE_ADD` parameters are
+added to `myron_base` in `grub.cfg` once (here: s2idle suspend, as PSCI
+"deep" returns at once on this firmware):
 
 ```sh
-tools/twrp-kernel-package/mkpkg.sh kernel/out-fast v5 pre-v5 "Linux - kernel before v5" "myron/all 5ac7272"
-adb push tools/twrp-kernel-package/out/myron-v5-kernel.zip /tmp/
-# TWRP terminal: cd /tmp && mkdir k && cd k && unzip ../myron-v5-kernel.zip && sh install.sh
+CMDLINE_ADD="mem_sleep_default=s2idle" \
+	tools/twrp-kernel-package/mkpkg.sh kernel/out-fast v6 pre-v6 "Linux - kernel before v6" "myron/all 3b42c35"
+adb push tools/twrp-kernel-package/out/myron-v6-kernel.zip /tmp/
+# TWRP terminal: cd /tmp && mkdir k && cd k && unzip ../myron-v6-kernel.zip && sh install.sh
 ```
 
 ## 10. After an Android update

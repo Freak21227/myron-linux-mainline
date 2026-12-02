@@ -1,6 +1,7 @@
 #!/bin/bash
 # Build a TWRP-installable kernel zip from a kernel build directory.
 #   mkpkg.sh <out-dir> <name> <tag> "<grub menu title for the previous kernel>" [src-desc]
+# CMDLINE_ADD="a=b c=d": kernel parameters install.sh adds to myron_base in grub.cfg
 # e.g. mkpkg.sh kernel/out-fast dp4 pre-dp4 "Linux - kernel before dp4" "myron/all 944d2bd"
 # Output: $DEST (default tools/twrp-kernel-package/out)/myron-<name>-kernel.zip
 set -euo pipefail
@@ -32,7 +33,7 @@ cp "$OUT/arch/arm64/boot/vmlinuz.efi" "$OUT/arch/arm64/boot/dts/qcom/kaanapali-x
 (cd "$P/stage/root" && tar --owner=0 --group=0 --numeric-owner --format=gnu -cf "$P/modules.tar" "usr/lib/modules/$REL" &&
 	find usr -type f | sort | xargs sha256sum > "$P/MODULES.sha256")
 for t in install rollback; do
-	sed -e "s|@REL@|$REL|g" -e "s|@TAG@|$TAG|g" -e "s|@NAME@|$NAME|g" -e "s|@MENU@|$MENU|g" -e "s|@SRC@|$SRC|g" \
+	sed -e "s|@REL@|$REL|g" -e "s|@TAG@|$TAG|g" -e "s|@NAME@|$NAME|g" -e "s|@MENU@|$MENU|g" -e "s|@SRC@|$SRC|g" -e "s|@CMDLINE@|${CMDLINE_ADD:-}|g" \
 		"$HERE/$t.sh.tmpl" > "$P/$t.sh"
 	sh -n "$P/$t.sh"
 done
