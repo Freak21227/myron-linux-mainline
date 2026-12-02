@@ -306,9 +306,9 @@ added to `myron_base` in `grub.cfg` once (here: s2idle suspend, as PSCI
 
 ```sh
 CMDLINE_ADD="mem_sleep_default=s2idle" \
-	tools/twrp-kernel-package/mkpkg.sh kernel/out-fast v6 pre-v6 "Linux - kernel before v6" "myron/all 3b42c35"
-adb push tools/twrp-kernel-package/out/myron-v6-kernel.zip /tmp/
-# TWRP terminal: cd /tmp && mkdir k && cd k && unzip ../myron-v6-kernel.zip && sh install.sh
+	tools/twrp-kernel-package/mkpkg.sh kernel/out-fast v7 pre-v7 "Linux - kernel before v7" "myron/all 679f77a"
+adb push tools/twrp-kernel-package/out/myron-v7-kernel.zip /tmp/
+# TWRP terminal: cd /tmp && mkdir k && cd k && unzip ../myron-v7-kernel.zip && sh install.sh
 ```
 
 ## 10. After an Android update
