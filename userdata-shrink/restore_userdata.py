@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: BSD-2-Clause-Patent
 """Undo the split: delete the 'esp' and 'linux' partitions and give their space back to userdata.
 
 plan   - read-only: compute the new GPT from the CURRENT one, store a host bundle, upload it

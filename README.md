@@ -42,6 +42,21 @@ Full step-by-step guide: **[docs/GUIDE.md](docs/GUIDE.md)**.
 Read the warnings first: the UFS holds Android's critical partitions. Always resolve
 partitions by name and keep backups.
 
+## License
+
+GPL-2.0 (see [LICENSE](LICENSE)), unless a file or folder says otherwise:
+
+| Part | License |
+|---|---|
+| `kernel/` | the Linux kernel's own (GPL-2.0, see `kernel/COPYING`) |
+| `userdata-shrink/` | BSD-2-Clause-Patent (from UniXNU dual_sys) |
+| `dualboot/tools/DualBootKernelPatcher`, `DualBootPatchRemover`, `dualboot/uefi/SM8850_EFI.fd` | Project-Aloha's (mu_aloha_platforms; the UEFI image is built from it) |
+| `dualboot/esp/grub/` | GNU GRUB 2.12, GPL-3.0-or-later |
+| `gnome-mobile/patches/` | GPL-2.0-or-later (GNOME), callaudiod GPL-3.0-or-later |
+| `turnip/patches/` | MIT (Mesa) |
+
+No firmware blobs are included.
+
 ## Credits
 
 Project-Aloha (DualBootKernelPatcher, mu_aloha_platforms UEFI), Project-Silicium

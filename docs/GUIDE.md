@@ -36,8 +36,12 @@ everything except mounting ext4 over USB), a USB-C cable and `adb`/`fastboot`.
 
 1. Unlock the bootloader the official Xiaomi way (Mi Unlock / HyperOS
    community unlock). This wipes the phone.
-2. Flash a TWRP (or OrangeFox) build for myron to `recovery_a` and
-   `recovery_b`. It must give a **root adb shell** in recovery.
+2. Flash a custom recovery for myron to `recovery_a` and `recovery_b`. The
+   reference phone uses **YARP**:
+   https://xdaforums.com/t/yarp-recovery.4805203/ (TWRP or OrangeFox work too).
+   It must give a **root adb shell** in recovery. This guide says "TWRP" for
+   whichever recovery you use; menu names (e.g. Wipe > Format Data) may differ
+   slightly in YARP.
 3. Boot TWRP: phone off, hold **Power + Volume Up** from the start, or
    `adb reboot recovery`.
 

@@ -1,4 +1,5 @@
 #!/bin/bash
+# SPDX-License-Identifier: GPL-2.0
 # Package the GNOME Shell Mobile stack (and our Mesa) that is installed in
 # /usr/local into .debs, taking the exact installed files listed in each
 # meson install-log.txt (= what was tested on the phone; nothing is rebuilt).

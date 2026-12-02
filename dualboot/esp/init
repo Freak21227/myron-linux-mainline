@@ -1,4 +1,5 @@
 #!/bin/busybox sh
+# SPDX-License-Identifier: GPL-2.0
 # Minimal bring-up initramfs for the POCO F8 Ultra (myron).
 #  - collects kernel diagnostics onto the ESP partition (esp):/logs/
 #  - exposes a shell over USB: ACM serial (ttyGS0) + NCM ethernet/telnet

@@ -1,4 +1,5 @@
 #!/bin/bash
+# SPDX-License-Identifier: GPL-2.0
 # Build a TWRP-installable kernel zip from a kernel build directory.
 #   mkpkg.sh <out-dir> <name> <tag> [src-desc]
 # CMDLINE_ADD="a=b c=d": kernel parameters install.sh adds to myron_base in grub.cfg

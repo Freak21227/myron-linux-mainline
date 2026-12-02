@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-2.0
 // bt-set-addr: MGMT_OP_SET_PUBLIC_ADDRESS on an unconfigured controller.
 // usage: bt-set-addr <index> <AA:BB:CC:DD:EE:FF>
 #include <errno.h>

@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0
 """Turn a Phonewave voice profile v2 (MVSA, board part) into v1, the format
 the nx809j q6apm-voice kernel code reads: the board part (6 u32) is dropped,
 the kernel keeps those values in q6apm-voice-backend.h."""

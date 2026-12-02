@@ -1,4 +1,5 @@
 #!/bin/bash
+# SPDX-License-Identifier: GPL-2.0
 # Install the kernel built in kernel/out on the myron phone while it runs
 # Debian: modules (old tree kept in /root/modules-<rel>-<stamp>), extra
 # firmware files, and ESP Boot/vmlinuz.efi + DTB (old ones kept as

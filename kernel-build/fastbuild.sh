@@ -1,4 +1,5 @@
 #!/bin/bash
+# SPDX-License-Identifier: GPL-2.0
 # Optimized clang build of the myron (POCO F8 Ultra) kernel on an x86_64 PC
 # or in GitHub Actions: ThinLTO + AutoFDO + Propeller + MLGO.
 #

@@ -1,4 +1,5 @@
 #!/bin/sh
+# SPDX-License-Identifier: GPL-2.0
 # Bind the ACM serial + NCM ethernet USB gadget to the UDC.
 #
 # The USB-C port is dual role: the controller rests as a host and only has

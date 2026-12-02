@@ -1,4 +1,5 @@
 #!/bin/sh
+# SPDX-License-Identifier: GPL-2.0
 # Start the q6apm voice session with the bottom microphone (DMIC0 -> VA DEC0,
 # decimator 0 of the voice profile). The amplifiers are set by the UCM
 # "Voice Call" verb (Earpiece/Speaker devices, chosen by WirePlumber); if none

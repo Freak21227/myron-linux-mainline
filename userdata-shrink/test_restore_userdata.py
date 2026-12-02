@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: BSD-2-Clause-Patent
 """Offline tests for undoing the split: esp + linux -> userdata (GPT bytes)."""
 import hashlib
 import os

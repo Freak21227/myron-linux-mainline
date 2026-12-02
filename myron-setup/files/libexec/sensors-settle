@@ -1,4 +1,5 @@
 #!/bin/sh
+# SPDX-License-Identifier: GPL-2.0
 # hexagonrpcd exits and is restarted a few times at boot while the ADSP sensor
 # PD updates its registry; every re-attach leaves earlier SSC clients without
 # data. Wait until the same hexagonrpcd has stayed up for 6 s (max 60 s).

@@ -1,4 +1,5 @@
 #!/bin/sh
+# SPDX-License-Identifier: GPL-2.0
 # Give the WCN7860 Bluetooth controller its address: the chip comes up
 # "unconfigured" (no public address); stock Android sets it from persist.
 # Address = Wi-Fi MAC from persist/wlan/wlan_mac.bin + 1, see /etc/myron/bt-addr.

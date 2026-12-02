@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-2.0 */
 .include "DummyHead.S"
 
 /* Shell Code for Xiaomi POCO F8 Ultra (myron, SM8850 / Kaanapali)

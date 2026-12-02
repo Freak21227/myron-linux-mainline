@@ -1,4 +1,5 @@
 #!/bin/sh
+# SPDX-License-Identifier: GPL-2.0
 # Stop the q6apm voice session, only if it runs. The amplifiers are left to
 # UCM (callaudiod switches the card back to HiFi after the call), except the
 # earpiece fallback of myron-voice-on: the top amplifier back on "stereo".
