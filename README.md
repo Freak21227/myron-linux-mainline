@@ -5,9 +5,72 @@ Android stays installed: press Volume Up after the boot logo to go UEFI -> GRUB 
 
 ## Status
 
-| Works | Partly | Not yet / untested |
-|---|---|---|
-| Display (120 Hz), touch, GPU (Turnip), Wi-Fi, Bluetooth, modem + mobile data + calls, speakers, 3 mics, haptics, USB-C dual role, battery, Iris video decode/encode, DisplayPort over USB-C (4K 60 Hz) | sensors (rotation OK, light imprecise, proximity dead) | suspend (kernel + setup ready, untested: run `myron-suspend-test`), DP audio, back speaker, cameras, flash LED, USB 3 data, modem crash recovery |
+Kernel: Linux 7.4-rc4 + the myron patches (branch `myron/all`). Reference
+setup: Debian testing + GNOME Shell Mobile. Details and history:
+[docs/STATUS.md](docs/STATUS.md).
+
+### Works (tested on the phone)
+
+| Area | Notes |
+|---|---|
+| Display | 120 Hz panel, backlight, early boot splash (Plymouth in the initramfs) |
+| Touchscreen | FocalTech FT3683, multi-touch, survives screen off/on |
+| GPU | Adreno 840: OpenGL ES/GL (freedreno), Vulkan (Turnip with the patches in `turnip/`) |
+| Wi-Fi | WCN7860 (ath12k), stock MAC address |
+| Bluetooth | WCN7860, A2DP audio (stock b3e NVM for normal range) |
+| Modem | mobile data, voice calls with audio (earpiece and speaker) via ModemManager (SMS not tested) |
+| Audio | both stereo speakers, all 3 microphones, call audio |
+| Haptics | vibrator for feedbackd, keyboard feedback |
+| USB-C | dual role: host with VBUS out (USB audio DAC tested) and gadget (serial + network to a PC) |
+| Battery | level, voltage, current, temperature (bq27z561), charging |
+| Video | Iris hardware decode (H.264, HEVC, VP9, AV1) and encode (H.264, HEVC) via V4L2 |
+| DisplayPort | over USB-C, up to 4K 60 Hz (extended desktop) |
+| Sensors | accelerometer: auto-rotate |
+| Boot | Android untouched, Volume Up after the logo -> UEFI -> GRUB -> Linux |
+
+### Partly working
+
+| Area | Problem |
+|---|---|
+| Sensors | light sensor values are imprecise; proximity gives no data (so the screen does not turn off at the ear during calls) |
+| Charging | slow, about 7.5 W: no fast charging (stock uses Xiaomi PPS + the SC8581 charge pump, not ported) |
+| DisplayPort | adapters with pin assignment C use all 4 lanes, then USB runs at 2.0 speed |
+
+### Ready but not tested yet
+
+- Suspend (s2idle) with Wi-Fi, Bluetooth, modem and sensor wake-up: test it
+  once with `sudo myron-suspend-test` before relying on it.
+- USB 3 data speed.
+- A complete `myron-setup` run on a fresh install (every part was checked
+  separately).
+
+### Not working / not done
+
+- DisplayPort audio
+- Back speaker (third amplifier)
+- Cameras and flash LED
+- Fingerprint reader, NFC (not investigated)
+- Modem crash recovery: a modem restart freezes the phone, so recovery is
+  disabled; if the modem crashes, reboot
+
+### Known issues
+
+- The touchscreen can rarely stop responding after waking the phone; the
+  driver re-initializes it when the controller restarts, but the case was
+  never caught in the act.
+- If `iio-sensor-proxy` is restarted during a session, the auto-rotate
+  toggle disappears until you log out and in again.
+- GNOME Shell Mobile needs the fixes in `gnome-mobile/`: without them the
+  lock screen never asks for the PIN, the power button is slow, and
+  answering a call by swiping can crash the shell.
+- Some apps do not open full screen in GNOME Shell Mobile.
+- "deep" suspend is not supported by the firmware; only s2idle
+  (`mem_sleep_default=s2idle`, set in `grub.cfg`).
+- An Android OTA rewrites the boot image and removes the dual boot; redo
+  step 3 of the guide (Linux and the ESP stay).
+- The distribution's Mesa may not know the Adreno 840 yet; `myron-setup`
+  builds a known-good Mesa when needed.
+- The kernel is a release candidate (7.4-rc4).
 
 ## Contents
 
