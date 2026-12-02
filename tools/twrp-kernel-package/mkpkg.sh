@@ -32,6 +32,12 @@ vm=$(strings "$(find "$P/stage/root" -name '*.ko' -print -quit)" | sed -n 's/^ve
 cp "$OUT/arch/arm64/boot/vmlinuz.efi" "$OUT/arch/arm64/boot/dts/qcom/kaanapali-xiaomi-myron.dtb" "$P/boot/"
 (cd "$P/stage/root" && tar --owner=0 --group=0 --numeric-owner --format=gnu -cf "$P/modules.tar" "usr/lib/modules/$REL" &&
 	find usr -type f | sort | xargs sha256sum > "$P/MODULES.sha256")
+# optional files for the root file system: EXTRA_ROOT=<dir with usr/...>
+if [ -n "${EXTRA_ROOT:-}" ]; then
+	(cd "$EXTRA_ROOT" && find . -mindepth 1 -maxdepth 1 | grep -qvx './usr') && { echo "EXTRA_ROOT may only hold usr/" >&2; exit 1; }
+	(cd "$EXTRA_ROOT" && tar --owner=0 --group=0 --numeric-owner --format=gnu --no-recursion -cf "$P/extra.tar" $(find usr -mindepth 2 | sort) &&
+		find usr -type f | sort | xargs sha256sum > "$P/EXTRA.sha256")
+fi
 for t in install rollback; do
 	sed -e "s|@REL@|$REL|g" -e "s|@TAG@|$TAG|g" -e "s|@NAME@|$NAME|g" -e "s|@MENU@|$MENU|g" -e "s|@SRC@|$SRC|g" -e "s|@CMDLINE@|${CMDLINE_ADD:-}|g" \
 		"$HERE/$t.sh.tmpl" > "$P/$t.sh"
@@ -51,13 +57,16 @@ Install in TWRP:
 Undo: GRUB "$MENU", or in TWRP: sh rollback.sh
 EOF
 rm -rf "$P/stage"
-(cd "$P" && sha256sum boot/vmlinuz.efi boot/kaanapali-xiaomi-myron.dtb modules.tar MODULES.sha256 install.sh rollback.sh README.txt > SHA256SUMS)
+(cd "$P" && sha256sum boot/vmlinuz.efi boot/kaanapali-xiaomi-myron.dtb modules.tar MODULES.sha256 install.sh rollback.sh README.txt \
+	$( [ -f "$P/extra.tar" ] && echo extra.tar EXTRA.sha256) > SHA256SUMS)
 python3 -I - "$P" "$DEST/myron-$NAME-kernel.zip" <<'EOF'
 import os, sys, zipfile
 src, dst = sys.argv[1], sys.argv[2]
 with zipfile.ZipFile(dst, 'w', zipfile.ZIP_DEFLATED, compresslevel=9) as z:
     for f in ['README.txt', 'install.sh', 'rollback.sh', 'SHA256SUMS', 'MODULES.sha256',
-              'modules.tar', 'boot/vmlinuz.efi', 'boot/kaanapali-xiaomi-myron.dtb']:
-        z.write(os.path.join(src, f), f)
+              'modules.tar', 'boot/vmlinuz.efi', 'boot/kaanapali-xiaomi-myron.dtb',
+              'extra.tar', 'EXTRA.sha256']:
+        if os.path.exists(os.path.join(src, f)):
+            z.write(os.path.join(src, f), f)
 EOF
 ls -l "$DEST/myron-$NAME-kernel.zip"; sha256sum "$DEST/myron-$NAME-kernel.zip"

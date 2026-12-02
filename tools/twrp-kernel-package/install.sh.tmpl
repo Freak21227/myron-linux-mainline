@@ -87,6 +87,15 @@ tar -C "$ROOTM" -xf modules.tar || die "tar failed"
 (cd "$ROOTM" && sha256sum -c "$HERE/MODULES.sha256" >/dev/null 2>&1) || die "installed modules do not match their sha256"
 say "modules verified"
 
+# ---- extra files for the root file system (optional)
+if [ -f extra.tar ]; then
+	say "installing extra files (extra.tar)"
+	tar -C "$ROOTM" -xf extra.tar || die "extra.tar failed"
+	[ "$(readlink "$ROOTM/lib")" = usr/lib ] || die "the /lib link broke! fix it before booting Linux"
+	(cd "$ROOTM" && sha256sum -c "$HERE/EXTRA.sha256" >/dev/null 2>&1) || die "extra files do not match their sha256"
+	say "extra files verified"
+fi
+
 # ---- ESP
 B="$ESPM/Boot"
 for f in vmlinuz.efi kaanapali-xiaomi-myron.dtb; do
