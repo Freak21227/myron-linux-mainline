@@ -17,6 +17,7 @@ Android stays installed: press Volume Up after the boot logo to go UEFI -> GRUB 
 | `docs/GUIDE.md` | the full installation guide |
 | `kernel-build/` | optimized clang build (ThinLTO, AutoFDO, Propeller) |
 | `tools/deploy-kernel.sh` | install a built kernel on the running phone over ssh |
+| `tools/twrp-kernel-package/` | build a zip that installs a kernel from TWRP (with backups and rollback) |
 | `userdata-shrink/` | shrink Android userdata (F2FS) and create the `esp` + `linux` partitions from TWRP |
 | `dualboot/` | boot_b patcher (Volume Up -> UEFI), UEFI FD, GRUB config, initramfs |
 | `mass-storage/` | expose `esp`/`linux` to the PC as USB disks from TWRP |

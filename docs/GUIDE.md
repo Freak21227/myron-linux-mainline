@@ -298,6 +298,16 @@ It installs the modules, backs up the old ESP kernel/DTB as `*.pre-update`
 and copies the new ones. To keep a known-good kernel in GRUB, copy it to
 `Boot/vmlinuz-backup.efi` and `Boot/kaanapali-xiaomi-myron-backup.dtb`.
 
+Without ssh, or when Linux does not boot: build a zip that installs from
+TWRP (kernel, DTB and modules, with backups and a GRUB entry for the
+previous kernel; `rollback.sh` undoes it):
+
+```sh
+tools/twrp-kernel-package/mkpkg.sh kernel/out-fast v5 pre-v5 "Linux - kernel before v5" "myron/all 5ac7272"
+adb push tools/twrp-kernel-package/out/myron-v5-kernel.zip /tmp/
+# TWRP terminal: cd /tmp && mkdir k && cd k && unzip ../myron-v5-kernel.zip && sh install.sh
+```
+
 ## 10. After an Android update
 
 An OTA (or flashing a ROM in TWRP) rewrites `boot` and the dual boot is

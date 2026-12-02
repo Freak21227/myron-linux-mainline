@@ -1,0 +1,125 @@
+#!/system/bin/sh
+# myron kernel @NAME@ (@REL@, @SRC@)
+# Run inside TWRP, as root:   sh install.sh
+#
+# What it does:
+#  - finds the "esp" and "linux" partitions by GPT NAME (never by number) and checks
+#    that esp is FAT32 labelled ESP and linux is ext4 labelled myron-root
+#  - installs the modules to usr/lib/modules/<release> on linux
+#    (never touches the /lib -> usr/lib link; checks it afterwards)
+#  - keeps the old ESP Boot/vmlinuz.efi and DTB as *.@TAG@ (once),
+#    copies the new ones and checks their sha256
+#  - keeps grub.cfg as grub.cfg.@TAG@ and adds the entry "@MENU@"
+# Undo: sh rollback.sh
+set -eu
+
+REL=@REL@
+TAG=@TAG@
+ESPM=/tmp/myron-esp
+ROOTM=/tmp/myron-root
+HERE=$(cd "$(dirname "$0")" && pwd)
+
+say() { echo "[myron-kernel] $*"; }
+cleanup() {
+	sync
+	grep -q " $ROOTM " /proc/mounts && umount "$ROOTM" || true
+	grep -q " $ESPM " /proc/mounts && umount "$ESPM" || true
+}
+die() { echo "[myron-kernel] ERROR: $*" >&2; cleanup; exit 1; }
+
+[ "$(id -u)" = 0 ] || die "root required"
+if [ -z "$(getprop ro.twrp.version 2>/dev/null)" ] && [ "$(getprop init.svc.recovery 2>/dev/null)" != running ]; then
+	die "run this inside TWRP (not while Android runs)"
+fi
+for c in sha256sum tar dd od tr mount umount readlink cp mv grep; do
+	command -v $c >/dev/null 2>&1 || die "missing command: $c"
+done
+
+cd "$HERE"
+say "checking the package"
+sha256sum -c SHA256SUMS >/dev/null 2>&1 || die "package damaged or incomplete (SHA256SUMS mismatch)"
+
+# by GPT name, exactly one
+find_part() {
+	n=0; found=
+	for u in /sys/class/block/*/uevent; do
+		if grep -q "^PARTNAME=$1\$" "$u"; then
+			found=$(sed -n 's/^DEVNAME=//p' "$u"); n=$((n + 1))
+		fi
+	done
+	[ $n -eq 1 ] || die "partition '$1' not found or not unique ($n)"
+	echo "/dev/block/$found"
+}
+ESP=$(find_part esp)
+ROOT=$(find_part linux)
+[ -b "$ESP" ] && [ -b "$ROOT" ] || die "no block device: $ESP $ROOT"
+
+for d in "$ESP" "$ROOT"; do
+	! grep -q "^$d " /proc/mounts || die "$d is mounted in TWRP: unmount it first (Mount menu or: umount $d)"
+done
+
+fat=$(dd if="$ESP" bs=1 skip=82 count=8 2>/dev/null)
+esplabel=$(dd if="$ESP" bs=1 skip=71 count=11 2>/dev/null | tr -d ' \000')
+[ "$fat" = "FAT32   " ] && [ "$esplabel" = ESP ] || die "$ESP is not the ESP (fs='$fat' label='$esplabel')"
+magic=$(od -An -tx1 -j1080 -N2 "$ROOT" | tr -d ' \n')
+rootlabel=$(dd if="$ROOT" bs=1 skip=1144 count=16 2>/dev/null | tr -d '\000')
+[ "$magic" = 53ef ] && [ "$rootlabel" = myron-root ] || die "$ROOT is not the Linux root (magic=$magic label='$rootlabel')"
+say "esp=$ESP  linux=$ROOT  (checks passed)"
+
+mkdir -p "$ESPM" "$ROOTM"
+mount -t vfat "$ESP" "$ESPM" || die "cannot mount the ESP"
+mount -t ext4 -o rw,noatime "$ROOT" "$ROOTM" || die "cannot mount the linux partition"
+
+[ "$(readlink "$ROOTM/lib")" = usr/lib ] || die "no /lib -> usr/lib link in the root; stopped"
+[ -d "$ROOTM/usr/lib/modules" ] && [ -e "$ROOTM/etc/os-release" ] || die "the linux partition is not the expected root file system"
+[ -f "$ESPM/Boot/vmlinuz.efi" ] && [ -f "$ESPM/EFI/BOOT/grub.cfg" ] || die "no Boot/vmlinuz.efi or EFI/BOOT/grub.cfg on the ESP"
+
+# ---- modules
+if [ -d "$ROOTM/usr/lib/modules/$REL" ]; then
+	old="$ROOTM/root/modules-$REL-$(date +%Y%m%d-%H%M%S)"
+	say "old $REL modules -> ${old#$ROOTM}"
+	mkdir -p "$ROOTM/root"
+	mv "$ROOTM/usr/lib/modules/$REL" "$old"
+fi
+say "installing modules (usr/lib/modules/$REL)"
+tar -C "$ROOTM" -xf modules.tar || die "tar failed"
+[ "$(readlink "$ROOTM/lib")" = usr/lib ] || die "the /lib link broke! fix it before booting Linux"
+(cd "$ROOTM" && sha256sum -c "$HERE/MODULES.sha256" >/dev/null 2>&1) || die "installed modules do not match their sha256"
+say "modules verified"
+
+# ---- ESP
+B="$ESPM/Boot"
+for f in vmlinuz.efi kaanapali-xiaomi-myron.dtb; do
+	if [ ! -e "$B/$f.$TAG" ]; then
+		cp "$B/$f" "$B/$f.$TAG" || die "backup failed: $f"
+		say "backup: Boot/$f.$TAG"
+	else
+		say "backup exists, kept: Boot/$f.$TAG"
+	fi
+done
+cp boot/vmlinuz.efi boot/kaanapali-xiaomi-myron.dtb "$B/" || die "copy to the ESP failed"
+sync
+for f in vmlinuz.efi kaanapali-xiaomi-myron.dtb; do
+	a=$(sha256sum "boot/$f" | cut -d' ' -f1); b=$(sha256sum "$B/$f" | cut -d' ' -f1)
+	[ "$a" = "$b" ] || die "$f on the ESP does not verify (undo with rollback.sh)"
+done
+say "ESP: new kernel and DTB verified"
+
+G="$ESPM/EFI/BOOT/grub.cfg"
+[ -e "$G.$TAG" ] || cp "$G" "$G.$TAG"
+if ! grep -q "id myron-$TAG" "$G"; then
+	cat >> "$G" <<-'EOF'
+
+	# myron @NAME@ install: the kernel from before it
+	menuentry "@MENU@" --id myron-@TAG@ {
+	  devicetree /Boot/kaanapali-xiaomi-myron.dtb.@TAG@
+	  linux /Boot/vmlinuz.efi.@TAG@ $myron_quiet $myron_base
+	  initrd /Boot/initramfs.img
+	}
+	EOF
+	say "GRUB: added '@MENU@'"
+fi
+
+cleanup
+say "DONE. Reboot, hold Volume Up after the logo -> 'Linux (myron)'."
+say "If it fails: GRUB '@MENU@', or in TWRP: sh rollback.sh"

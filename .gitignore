@@ -2,3 +2,4 @@ __pycache__/
 kernel-build/profiles/
 *.img
 !userdata-shrink/prebuilt/*
+tools/twrp-kernel-package/out/

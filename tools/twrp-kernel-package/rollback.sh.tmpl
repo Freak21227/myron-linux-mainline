@@ -1,0 +1,32 @@
+#!/system/bin/sh
+# Undoes install.sh: restores the ESP kernel, DTB and grub.cfg from the *.@TAG@
+# backups. In TWRP: sh rollback.sh
+# (The new kernel's modules stay in usr/lib/modules/@REL@; harmless, the old
+#  kernel uses its own modules directory.)
+set -eu
+TAG=@TAG@
+ESPM=/tmp/myron-esp
+die() { echo "[myron-kernel] ERROR: $*" >&2; grep -q " $ESPM " /proc/mounts && umount "$ESPM"; exit 1; }
+
+[ "$(id -u)" = 0 ] || die "root required"
+n=0; ESP=
+for u in /sys/class/block/*/uevent; do
+	if grep -q '^PARTNAME=esp$' "$u"; then ESP=/dev/block/$(sed -n 's/^DEVNAME=//p' "$u"); n=$((n + 1)); fi
+done
+[ $n -eq 1 ] || die "partition 'esp' not found or not unique"
+label=$(dd if="$ESP" bs=1 skip=71 count=11 2>/dev/null | tr -d ' \000')
+[ "$label" = ESP ] || die "$ESP is not labelled ESP ('$label')"
+! grep -q "^$ESP " /proc/mounts || die "$ESP is mounted: unmount it first"
+
+mkdir -p "$ESPM"
+mount -t vfat "$ESP" "$ESPM" || die "cannot mount the ESP"
+B="$ESPM/Boot"
+for f in vmlinuz.efi kaanapali-xiaomi-myron.dtb; do
+	[ -e "$B/$f.$TAG" ] || die "no backup: Boot/$f.$TAG"
+done
+cp "$B/vmlinuz.efi.$TAG" "$B/vmlinuz.efi"
+cp "$B/kaanapali-xiaomi-myron.dtb.$TAG" "$B/kaanapali-xiaomi-myron.dtb"
+[ -e "$ESPM/EFI/BOOT/grub.cfg.$TAG" ] && cp "$ESPM/EFI/BOOT/grub.cfg.$TAG" "$ESPM/EFI/BOOT/grub.cfg"
+sync
+umount "$ESPM"
+echo "[myron-kernel] restored: old kernel, DTB and grub.cfg are back. Reboot."
